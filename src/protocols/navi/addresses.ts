@@ -17,6 +17,8 @@
  * 새 에셋 추가 시: NAVI_POOLS 배열과 NAVI_ORACLE_FEEDS 배열에 항목 추가.
  */
 
+import { NAVI_DEFAULT_INDEX } from "../../shared/constants";
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 /** Oracle price feed (자산별 Pyth/Supra 가격 피드 정보) */
@@ -276,7 +278,6 @@ const NAVI_UI_GETTER_UPGRADE_CAP_ID =
 
 import { SuiClient } from "@mysten/sui/client";
 import { resolveLatestPackageId } from "../../shared/rpc-helpers";
-import { NAVI_DEFAULT_INDEX } from "../../shared/constants";
 
 /**
  * 하드코딩된 Navi config + pools를 반환한다.

@@ -4,7 +4,6 @@
  * Pure-calculation module for previewing a leveraged position without executing.
  */
 
-import { getTokenPrice } from "@7kprotocol/sdk-ts";
 import {
   LeveragePreview,
   PreviewLeverageDeps,
@@ -12,9 +11,8 @@ import {
   COIN_TYPES,
 } from "../types";
 import { ScallopFlashLoanClient } from "../protocols/scallop/flash-loan";
-import { parseUnits, getDecimals } from "../utils";
 import { calculateLiquidationMetrics } from "../utils/calculations";
-import { InvalidParameterError } from "../utils/errors";
+import { resolveLeverageInput } from "./common";
 
 // ── Main function ────────────────────────────────────────────────────────────
 
@@ -31,41 +29,20 @@ export async function previewLeverage(
   const { coinType, multiplier } = params;
   const { protocol, swapClient, suiClient } = deps;
 
-  // ── Input validation ───────────────────────────────────────────────────────
-  if (!params.depositAmount && !params.depositValueUsd) {
-    throw new InvalidParameterError(
-      "Either depositAmount or depositValueUsd must be provided",
-    );
-  }
-  if (params.depositAmount && params.depositValueUsd) {
-    throw new InvalidParameterError(
-      "Cannot provide both depositAmount and depositValueUsd. Choose one.",
-    );
-  }
+  // ── Validate + resolve input ──────────────────────────────────────────────
+  const resolved = await resolveLeverageInput(
+    {
+      coinType,
+      depositAmount: params.depositAmount,
+      depositValueUsd: params.depositValueUsd,
+      multiplier,
+    },
+    protocol,
+  );
 
-  const decimals = getDecimals(coinType);
-
-  // ── Risk parameters ────────────────────────────────────────────────────────
+  const { price, decimals } = resolved;
   const riskParams = await protocol.getAssetRiskParams(coinType);
-
-  if (multiplier > riskParams.maxMultiplier) {
-    throw new InvalidParameterError(
-      `Multiplier ${multiplier}x exceeds protocol max ${riskParams.maxMultiplier.toFixed(2)}x`,
-    );
-  }
-
-  // ── Deposit amount resolution ──────────────────────────────────────────────
-  let depositAmountStr: string;
-  const price = await getTokenPrice(coinType);
-  if (params.depositValueUsd) {
-    const amountInToken = params.depositValueUsd / price;
-    depositAmountStr = amountInToken.toFixed(decimals);
-  } else {
-    depositAmountStr = params.depositAmount!;
-  }
-
-  const depositAmount = parseUnits(depositAmountStr, decimals);
-  const depositAmountHuman = Number(depositAmount) / Math.pow(10, decimals);
+  const depositAmountHuman = Number(resolved.depositAmount) / Math.pow(10, decimals);
   const initialEquityUsd = depositAmountHuman * price;
 
   // ── Flash loan calculation ─────────────────────────────────────────────────

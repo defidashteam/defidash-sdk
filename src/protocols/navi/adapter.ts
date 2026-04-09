@@ -11,7 +11,6 @@
  * 참조:
  *   src/protocols/navi/client.ts — direct moveCall 클라이언트
  *   src/protocols/navi/addresses.ts — 타입 정의 + API fetcher
- *   docs/navi-direct-movecall-guide.md — 상세 가이드
  */
 
 import { Transaction } from "@mysten/sui/transactions";

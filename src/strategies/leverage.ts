@@ -8,67 +8,14 @@ import { Transaction } from "@mysten/sui/transactions";
 import { getTokenPrice } from "@7kprotocol/sdk-ts";
 import {
   LeverageBuildParams,
-  USDC_COIN_TYPE,
   UNSUPPORTED_COIN_TYPES,
+  SUPPORTED_FLASH_LOAN_ASSETS,
+  FlashLoanAsset,
 } from "../types";
 import { normalizeCoinType, getDecimals } from "../utils";
+import { UnsupportedAssetError } from "../utils/errors";
 import { findBestSwapQuote, BORROW_FEE_BUFFER } from "./common";
 
-/**
- * Build leverage transaction as a Programmable Transaction Block (PTB)
- *
- * Constructs an atomic transaction that executes the full leverage strategy.
- *
- * **Transaction Flow:**
- * 1. Borrow USDC via flash loan from Scallop
- * 2. Refresh protocol oracles (before swap to avoid Pyth conflicts)
- * 3. Swap USDC to deposit asset via 7k Protocol aggregator
- * 4. Merge user's deposit with swapped amount
- * 5. Deposit total collateral to lending protocol
- * 6. Borrow USDC from protocol to repay flash loan
- * 7. Repay flash loan (transaction fails if not repaid)
- *
- * @param tx - Sui Transaction object to add commands to
- * @param params - Leverage build parameters
- * @param params.protocol - Protocol adapter (Suilend, Scallop, or Navi)
- * @param params.flashLoanClient - Scallop flash loan client instance
- * @param params.swapClient - 7k Protocol swap aggregator
- * @param params.suiClient - Sui blockchain client
- * @param params.userAddress - User's Sui address
- * @param params.depositCoinType - Full coin type of deposit asset
- * @param params.depositAmount - User's deposit amount (raw units)
- * @param params.multiplier - Target leverage multiplier
- *
- * @returns Promise that resolves when transaction is built (does not execute)
- *
- * @example
- * ```typescript
- * const tx = new Transaction();
- * tx.setSender(userAddress);
- *
- * await buildLeverageTransaction(tx, {
- *   protocol: suilendAdapter,
- *   flashLoanClient,
- *   swapClient,
- *   suiClient,
- *   userAddress,
- *   depositCoinType: '0x2::sui::SUI',
- *   depositAmount: 1000000000n,
- *   multiplier: 2.0
- * });
- *
- * // Execute
- * const result = await client.signAndExecuteTransaction({
- *   signer: keypair,
- *   transaction: tx
- * });
- * ```
- *
- * @remarks
- * - All operations are atomic - transaction fails completely if any step fails
- * - Flash loan MUST be repaid in same transaction or entire tx reverts
- * - Slippage protection applied to swap (1% tolerance)
- */
 export async function buildLeverageTransaction(
   tx: Transaction,
   params: LeverageBuildParams,
@@ -84,57 +31,61 @@ export async function buildLeverageTransaction(
     multiplier,
   } = params;
 
-  // Reject unsupported coin types (stablecoins like USDC, wUSDC)
-  // These cannot be used as collateral because we borrow USDC to repay the flash loan
+  // Reset per-TX adapter state:
+  //   Scallop: clears unstaked obligation tracking
+  //   Suilend: clears obligation caps cache (avoids redundant RPC across deposit/borrow/withdraw)
+  protocol.prepareForTransaction?.();
+
+  // Resolve flash loan asset (default: usdc)
+  const flashLoanAsset: FlashLoanAsset = params.flashLoanAsset ?? "usdc";
+  const borrowCoinType = SUPPORTED_FLASH_LOAN_ASSETS[flashLoanAsset];
+  if (!borrowCoinType) {
+    throw new UnsupportedAssetError(
+      flashLoanAsset,
+      `Unsupported flash loan asset. Supported: ${Object.keys(SUPPORTED_FLASH_LOAN_ASSETS).join(", ")}`,
+    );
+  }
+
+  // Reject unsupported deposit assets (cannot leverage stablecoins against themselves)
   const normalizedDeposit = normalizeCoinType(depositCoinType);
   if (UNSUPPORTED_COIN_TYPES.includes(normalizedDeposit)) {
-    // TODO(#6): Use typed UnsupportedAssetError instead of generic Error
-    throw new Error(
-      `Unsupported deposit asset for leverage strategy. Stablecoins like USDC cannot be used as collateral.`,
+    throw new UnsupportedAssetError(
+      normalizedDeposit.split("::").pop() ?? normalizedDeposit,
+      "Stablecoins cannot be used as collateral for leverage",
     );
   }
 
   const normalized = normalizedDeposit;
   const decimals = getDecimals(normalized);
 
-  // Calculate flash loan amount directly
+  // Calculate flash loan amount
   const depositPrice = await getTokenPrice(normalized);
   const initialEquityUsd =
     (Number(depositAmount) / 10 ** decimals) * depositPrice;
-  // amount
-  const flashLoanUsdc = BigInt(
+  const flashLoanAmount = BigInt(
     Math.ceil(initialEquityUsd * (multiplier - 1) * 1e6),
   );
 
-  // 1. Flash loan USDC from Scallop
-  // TODO(#7): Support other flash loan assets (USDT) in the future
-  const FLASH_LOAN_ASSET = "usdc" as const;
+  // 1. Flash loan from Scallop
   const [loanCoin, receipt] = flashLoanClient.borrowFlashLoan(
     tx,
-    flashLoanUsdc,
-    FLASH_LOAN_ASSET,
+    flashLoanAmount,
+    flashLoanAsset,
   );
 
   // 2. Refresh oracles BEFORE swap to avoid Pyth hot potato conflicts.
-  // The 7k swap may add Pyth oracle update commands for DEX routing.
-  // If refreshOracles also adds Pyth updates for the same feeds AFTER
-  // the swap, both create Pyth hot potatoes for the same price feeds,
-  // causing dynamic_field::add abort. Refreshing first ensures the
-  // protocol's Pyth lifecycle completes before the swap starts.
-  await protocol.refreshOracles(tx, [normalized, USDC_COIN_TYPE], userAddress);
+  await protocol.refreshOracles(tx, [normalized, borrowCoinType], userAddress);
 
-  // 3. Swap USDC → deposit asset
-  // Note: Stablecoins are already rejected above, so swap is always needed
+  // 3. Swap borrowed stablecoin → deposit asset
   const { quote: bestQuote } = await findBestSwapQuote(
     swapClient,
-    flashLoanUsdc.toString(),
-    USDC_COIN_TYPE,
+    flashLoanAmount.toString(),
+    borrowCoinType,
     normalized,
-    `USDC \u2192 ${normalized.split("::").pop() ?? normalized}`,
+    `${flashLoanAsset.toUpperCase()} \u2192 ${normalized.split("::").pop() ?? normalized}`,
   );
 
-  // TODO(#8): Make slippage configurable via leverage params
-  const SLIPPAGE_BPS = 100; // 1%
+  const slippageBps = params.slippageBps ?? 50; // 0.5% default
   const swappedAsset = await swapClient.swap(
     {
       quote: bestQuote,
@@ -142,7 +93,7 @@ export async function buildLeverageTransaction(
       coinIn: loanCoin,
       tx: tx,
     },
-    SLIPPAGE_BPS,
+    slippageBps,
   );
 
   // 4. Prepare deposit coin (merge user's asset with swapped)
@@ -196,24 +147,23 @@ export async function buildLeverageTransaction(
   await protocol.deposit(tx, depositCoin, normalized, userAddress);
 
   // 6. Calculate repayment amount (flash loan + fee + borrow interest buffer)
-  // TODO(#10): Consider adding flash loan fee query method to protocol SDK
-  // const flashLoanFee = ScallopFlashLoanClient.calculateFee(flashLoanUsdc);
-  const repaymentAmount = flashLoanUsdc;
+  const flashLoanFee = await flashLoanClient.getFlashLoanFee(flashLoanAmount, flashLoanAsset);
+  const repaymentAmount = flashLoanAmount + flashLoanFee;
 
   // Add buffer for borrow interest that accrues immediately
   const borrowAmount = BigInt(
     Math.ceil(Number(repaymentAmount) * BORROW_FEE_BUFFER),
   );
 
-  // 7. Borrow USDC to repay flash loan
-  const borrowedUsdc = await protocol.borrow(
+  // 7. Borrow stablecoin to repay flash loan
+  const borrowedCoin = await protocol.borrow(
     tx,
-    USDC_COIN_TYPE,
+    borrowCoinType,
     borrowAmount.toString(),
     userAddress,
     true, // Skip oracle (already done)
   );
 
   // 8. Repay flash loan (excess amount is returned to user)
-  flashLoanClient.repayFlashLoan(tx, borrowedUsdc, receipt, FLASH_LOAN_ASSET);
+  flashLoanClient.repayFlashLoan(tx, borrowedCoin, receipt, flashLoanAsset);
 }

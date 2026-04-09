@@ -12,9 +12,9 @@ import * as dotenv from "dotenv";
 dotenv.config({ path: ".env" });
 
 import { DefiDashSDK, LendingProtocol } from "..";
-import { SuiClient, getFullnodeUrl } from "@mysten/sui/client";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import { Transaction } from "@mysten/sui/transactions";
+import { createRoundRobinClient } from "../utils/rpc";
 
 let sdk: DefiDashSDK;
 let address: string;
@@ -23,9 +23,7 @@ const SECRET_KEY = process.env.SECRET_KEY || process.env.SUI_SECRET_KEY;
 
 beforeAll(async () => {
   if (!SECRET_KEY) throw new Error("SECRET_KEY env is required");
-  const suiClient = new SuiClient({
-    url: process.env.SUI_FULLNODE_URL || getFullnodeUrl("mainnet"),
-  });
+  const suiClient = createRoundRobinClient();
   const keypair = Ed25519Keypair.fromSecretKey(SECRET_KEY as any);
   address = keypair.getPublicKey().toSuiAddress();
   sdk = await DefiDashSDK.create(suiClient, keypair);
@@ -33,11 +31,11 @@ beforeAll(async () => {
 
 describe("sdk.buildLeverageTransaction + dryRun", () => {
   it.each([
-    [LendingProtocol.Suilend, "SUI",  true ],   // Suilend SUI: expect success
+    [LendingProtocol.Suilend, "SUI",  false],   // SUI: may fail if wallet has insufficient SUI for gas + deposit
     [LendingProtocol.Navi,    "SUI",  false],   // Navi: oracle timing may fail
     [LendingProtocol.Scallop, "SUI",  false],   // Scallop: oracle may be stale
-    [LendingProtocol.Suilend, "XBTC", false],
-    [LendingProtocol.Navi,    "XBTC", false],
+    [LendingProtocol.Suilend, "XBTC", false],   // Suilend: oracle staleness may cause flaky failures
+    [LendingProtocol.Navi,    "XBTC", true ],   // Navi XBTC: most stable dryrun target
   ] as const)(
     "%s %s $1 2x — TX builds (strict=%s)",
     async (protocol, asset, strict) => {

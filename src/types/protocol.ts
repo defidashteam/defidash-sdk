@@ -76,6 +76,9 @@ export interface IFlashLoanClient {
     receipt: any,
     coinName: string,
   ): void;
+
+  /** Get flash loan fee by querying on-chain state. */
+  getFlashLoanFee(amount: bigint, coinName: string): Promise<bigint>;
 }
 
 /**
@@ -187,11 +190,11 @@ export interface ILendingProtocol {
   getAccountPortfolio(address: string): Promise<AccountPortfolio>;
 
   /**
-   * Clear any pending state tracked by the adapter
-   * Optional method for protocols that track state between transactions
-   * (e.g., Scallop tracks unstaked obligations)
+   * Prepare adapter for a new transaction.
+   * Called at the start of each strategy build to reset per-TX state.
+   * (e.g., Scallop clears unstaked obligation tracking)
    */
-  clearPendingState?(): void;
+  prepareForTransaction?(): void;
 
   /**
    * Get asset risk parameters for leverage calculations

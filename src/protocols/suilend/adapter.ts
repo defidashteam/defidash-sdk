@@ -33,11 +33,18 @@ export class SuilendAdapter implements ILendingProtocol {
   private client!: SuilendDirectClient;
   private initialized = false;
 
+  /** Per-TX cache: avoids duplicate getObligationOwnerCaps RPC calls within a single TX build */
+  private capsCache: Map<string, Array<{ id: string; obligationId: string }>> = new Map();
+
   async initialize(suiClient: SuiClient): Promise<void> {
     const ids = getSuilendIds();
     this.client = new SuilendDirectClient(ids, suiClient);
     await this.client.loadReserves();
     this.initialized = true;
+  }
+
+  prepareForTransaction(): void {
+    this.capsCache.clear();
   }
 
   private ensureInitialized() {
@@ -46,6 +53,19 @@ export class SuilendAdapter implements ILendingProtocol {
         "SuilendAdapter not initialized. Call initialize() first.",
       );
     }
+  }
+
+  /**
+   * Get obligation owner caps with per-TX caching.
+   * First call per userAddress hits RPC; subsequent calls return cached result.
+   */
+  private async getCaps(userAddress: string): Promise<Array<{ id: string; obligationId: string }>> {
+    const cached = this.capsCache.get(userAddress);
+    if (cached) return cached;
+
+    const caps = await this.getCaps(userAddress);
+    this.capsCache.set(userAddress, caps);
+    return caps;
   }
 
   /**
@@ -63,7 +83,7 @@ export class SuilendAdapter implements ILendingProtocol {
   async getPosition(userAddress: string): Promise<PositionInfo | null> {
     this.ensureInitialized();
 
-    const caps = await this.client.getObligationOwnerCaps(userAddress);
+    const caps = await this.getCaps(userAddress);
 
     if (caps.length === 0) return null;
 
@@ -76,12 +96,13 @@ export class SuilendAdapter implements ILendingProtocol {
 
     if (deposits.length === 0 && borrows.length === 0) return null;
 
-    // Build all supply positions
-    const supplies: AssetPosition[] = await Promise.all(
+    // Build all supply positions (filter out zero-amount deposits left after full withdrawal)
+    const supplies: AssetPosition[] = (await Promise.all(
       deposits.map(async (deposit: any) => {
         const coinType = normalizeCoinType(deposit.coinType.name);
         const reserve = getReserveByCoinType(coinType);
         const amount = BigInt(deposit.liquidityAmount);
+        if (amount === 0n) return null;
         const price = await getTokenPrice(coinType);
         const decimals = reserve?.decimals || 9;
         const valueUsd = (Number(amount) / Math.pow(10, decimals)) * price;
@@ -93,15 +114,16 @@ export class SuilendAdapter implements ILendingProtocol {
           valueUsd,
         };
       }),
-    );
+    )).filter((s): s is AssetPosition => s !== null);
 
-    // Build all borrow positions
-    const allBorrows: AssetPosition[] = await Promise.all(
+    // Build all borrow positions (filter out zero-amount borrows left after full repay)
+    const allBorrows: AssetPosition[] = (await Promise.all(
       borrows.map(async (borrow: any) => {
         const coinType = normalizeCoinType(borrow.coinType.name);
         const reserve = getReserveByCoinType(coinType);
         const rawAmount = BigInt(borrow.borrowedAmount.value);
         const amount = rawAmount / WAD;
+        if (amount === 0n) return null;
         const price = await getTokenPrice(coinType);
         const decimals = reserve?.decimals || 6;
         const valueUsd = (Number(amount) / Math.pow(10, decimals)) * price;
@@ -113,7 +135,7 @@ export class SuilendAdapter implements ILendingProtocol {
           valueUsd,
         };
       }),
-    );
+    )).filter((b): b is AssetPosition => b !== null);
 
     // Primary = largest by USD value
     const collateral = [...supplies].sort((a, b) => b.valueUsd - a.valueUsd)[0] ?? null;
@@ -149,7 +171,7 @@ export class SuilendAdapter implements ILendingProtocol {
   ): Promise<void> {
     this.ensureInitialized();
 
-    const caps = await this.client.getObligationOwnerCaps(userAddress);
+    const caps = await this.getCaps(userAddress);
 
     let obligationOwnerCap: any;
     let isNew = false;
@@ -177,16 +199,30 @@ export class SuilendAdapter implements ILendingProtocol {
   ): Promise<any> {
     this.ensureInitialized();
 
-    const caps = await this.client.getObligationOwnerCaps(userAddress);
+    const caps = await this.getCaps(userAddress);
 
     if (caps.length === 0) {
       throw new Error("No obligation found for withdrawal");
     }
 
     // Suilend withdraw_ctokens expects cToken amount, not liquidity amount.
-    // Convert: ctokenAmount = liquidityAmount * ctokenSupply / totalSupply
+    // Read the exact deposited_ctoken_amount from obligation to avoid
+    // liquidity↔cToken rounding dust (integer division truncation).
     const cap = caps[0];
-    const ctokenAmount = this.client.liquidityToCtoken(coinType, BigInt(amount));
+    const obligation = await this.client.getObligation(cap.obligationId);
+    const normalized = normalizeCoinType(coinType);
+    const deposit = obligation?.deposits?.find(
+      (d: any) => normalizeCoinType(d.coinType.name) === normalized,
+    );
+    const depositedCtoken = BigInt(deposit?.depositedCtokenAmount ?? "0");
+
+    // Use exact cToken amount if withdrawing full position, otherwise convert
+    const requestedLiquidity = BigInt(amount);
+    const ctokenAmount = depositedCtoken > 0n
+      && requestedLiquidity >= BigInt(deposit?.liquidityAmount ?? "0")
+      ? depositedCtoken  // Full withdrawal: use exact cToken to avoid dust
+      : this.client.liquidityToCtoken(coinType, requestedLiquidity);
+
     const result = this.client.withdraw(tx, coinType, ctokenAmount, cap.id);
     return result[0];
   }
@@ -200,7 +236,7 @@ export class SuilendAdapter implements ILendingProtocol {
   ): Promise<any> {
     this.ensureInitialized();
 
-    const caps = await this.client.getObligationOwnerCaps(userAddress);
+    const caps = await this.getCaps(userAddress);
 
     if (caps.length === 0) {
       throw new Error("No obligation found for borrowing");
@@ -219,7 +255,7 @@ export class SuilendAdapter implements ILendingProtocol {
   ): Promise<void> {
     this.ensureInitialized();
 
-    const caps = await this.client.getObligationOwnerCaps(userAddress);
+    const caps = await this.getCaps(userAddress);
 
     if (caps.length === 0) {
       throw new Error("No obligation found for repayment");
@@ -235,7 +271,7 @@ export class SuilendAdapter implements ILendingProtocol {
   ): Promise<void> {
     this.ensureInitialized();
 
-    const caps = await this.client.getObligationOwnerCaps(userAddress);
+    const caps = await this.getCaps(userAddress);
 
     // Direct moveCall: Pyth + refresh_reserve_price per coinType
     // 기존 SDK의 refreshAll은 obligation의 기존 coinTypes + 요청된 coinTypes를 모두 갱신했지만,
@@ -267,7 +303,7 @@ export class SuilendAdapter implements ILendingProtocol {
   async getAccountPortfolio(address: string): Promise<AccountPortfolio> {
     this.ensureInitialized();
 
-    const caps = await this.client.getObligationOwnerCaps(address);
+    const caps = await this.getCaps(address);
 
     const emptyPortfolio: AccountPortfolio = {
       protocol: LendingProtocol.Suilend,

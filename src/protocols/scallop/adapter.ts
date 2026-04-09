@@ -455,12 +455,16 @@ export class ScallopAdapter implements ILendingProtocol {
    *
    * Also clears the unstaked obligations tracking for the next PTB.
    */
-  clearPendingState(): void {
+  prepareForTransaction(): void {
     this.pendingObligation = null;
     this.pendingObligationKey = null;
     this.pendingHotPotato = null;
     this.pendingUserAddress = null;
     this.unstakedObligationsInPTB.clear();
+  }
+
+  clearPendingState(): void {
+    this.prepareForTransaction();
   }
 
   /**

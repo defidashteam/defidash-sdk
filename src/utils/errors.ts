@@ -120,3 +120,17 @@ export class InvalidCoinTypeError extends DefiDashError {
     super(`Invalid coin type: "${coinType}"`);
   }
 }
+
+/**
+ * Error thrown when an unsupported asset is used for a strategy
+ * (e.g., stablecoins as leverage collateral)
+ */
+export class UnsupportedAssetError extends DefiDashError {
+  constructor(asset: string, reason?: string) {
+    super(
+      reason
+        ? `Unsupported asset "${asset}": ${reason}`
+        : `Unsupported asset "${asset}" for this strategy`,
+    );
+  }
+}

@@ -7,6 +7,7 @@ import { MetaAg } from "@7kprotocol/sdk-ts";
 import { LendingProtocol } from "./common";
 import { PositionInfo } from "./position";
 import { ILendingProtocol, IFlashLoanClient } from "./protocol";
+import type { FlashLoanAsset } from "./constants";
 
 /**
  * Result of strategy execution
@@ -166,6 +167,10 @@ export interface LeverageBuildParams {
   depositCoinType: string;
   depositAmount: bigint;
   multiplier: number;
+  /** Flash loan asset to borrow. Defaults to "usdc". */
+  flashLoanAsset?: FlashLoanAsset;
+  /** Swap slippage tolerance in basis points. Defaults to 50 (0.5%). */
+  slippageBps?: number;
 }
 
 /**

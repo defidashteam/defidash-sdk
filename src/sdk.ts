@@ -29,18 +29,18 @@ import { SuilendAdapter } from "./protocols/suilend/adapter";
 import { NaviAdapter } from "./protocols/navi/adapter";
 import { ScallopAdapter } from "./protocols/scallop/adapter";
 import { ScallopFlashLoanClient } from "./protocols/scallop/flash-loan";
-import { resolveCoinType, parseUnits, getDecimals } from "./utils";
+import { resolveCoinType } from "./utils";
 import {
   SDKNotInitializedError,
   UnsupportedProtocolError,
   PositionNotFoundError,
   NoDebtError,
-  InvalidParameterError,
   KeypairRequiredError,
 } from "./utils/errors";
 import { dryRunTransaction, executeTransaction } from "./utils/execution";
 import { buildLeverageTransaction as buildLeverageTx } from "./strategies/leverage";
 import { buildDeleverageTransaction as buildDeleverageTx } from "./strategies/deleverage";
+import { resolveLeverageInput } from "./strategies/common";
 import { previewLeverage as previewLeverageFn } from "./strategies/leverage-preview";
 import { findBestLeverageRoute as findBestLeverageRouteFn } from "./strategies/leverage-route";
 
@@ -158,6 +158,7 @@ export class DefiDashSDK {
     this.flashLoanClient = new ScallopFlashLoanClient({
       version: scallopAddresses.core.version,
       market: scallopAddresses.core.market,
+      suiClient,
     });
 
     this.initialized = true;
@@ -224,62 +225,19 @@ export class DefiDashSDK {
   ): Promise<void> {
     this.ensureInitialized();
 
-    // Validate that exactly one of depositAmount or depositValueUsd is provided
-    const hasAmount = params.depositAmount != null;
-    const hasValueUsd = params.depositValueUsd != null;
-    if (!hasAmount && !hasValueUsd) {
-      throw new InvalidParameterError(
-        "Either depositAmount or depositValueUsd must be provided",
-      );
-    }
-    if (hasAmount && hasValueUsd) {
-      throw new InvalidParameterError(
-        "Cannot provide both depositAmount and depositValueUsd. Choose one.",
-      );
-    }
-
     const protocol = this.getProtocol(params.protocol);
-
-    // Clear adapter state for new transaction (Scallop tracks unstaked obligations)
-    if (params.protocol === LendingProtocol.Scallop) {
-      protocol.clearPendingState?.();
-    }
-
     const coinType = this.resolveCoinType(params.depositAsset);
-    const decimals = getDecimals(coinType);
 
-    // Validate multiplier against protocol limits
-    if (params.multiplier <= 1) {
-      throw new InvalidParameterError(
-        `Multiplier must be greater than 1 (got ${params.multiplier})`,
-      );
-    }
-
-    const riskParams = await protocol.getAssetRiskParams(coinType);
-    if (params.multiplier > riskParams.maxMultiplier) {
-      throw new InvalidParameterError(
-        `Multiplier ${params.multiplier}x exceeds protocol max ${riskParams.maxMultiplier.toFixed(2)}x (LTV ${(riskParams.ltv * 100).toFixed(0)}%)`,
-      );
-    }
-
-    // Convert depositValueUsd to depositAmount if needed
-    let depositAmountStr: string;
-    if (hasValueUsd) {
-      if (params.depositValueUsd! <= 0) {
-        throw new InvalidParameterError("depositValueUsd must be positive");
-      }
-      const price = await getTokenPrice(coinType);
-      const amountInToken = params.depositValueUsd! / price;
-      depositAmountStr = amountInToken.toFixed(decimals);
-    } else {
-      depositAmountStr = params.depositAmount!;
-    }
-
-    const depositAmount = parseUnits(depositAmountStr, decimals);
-
-    if (depositAmount <= 0n) {
-      throw new InvalidParameterError("depositAmount must be positive");
-    }
+    // Validate + resolve input (mutual exclusion, USD conversion, multiplier check)
+    const resolved = await resolveLeverageInput(
+      {
+        coinType,
+        depositAmount: params.depositAmount,
+        depositValueUsd: params.depositValueUsd,
+        multiplier: params.multiplier,
+      },
+      protocol,
+    );
 
     await buildLeverageTx(tx, {
       protocol,
@@ -287,9 +245,9 @@ export class DefiDashSDK {
       swapClient: this.swapClient,
       suiClient: this.suiClient,
       userAddress: this.userAddress,
-      depositCoinType: coinType,
-      depositAmount,
-      multiplier: params.multiplier,
+      depositCoinType: resolved.depositCoinType,
+      depositAmount: resolved.depositAmount,
+      multiplier: resolved.multiplier,
     });
   }
 
@@ -322,11 +280,6 @@ export class DefiDashSDK {
     this.ensureInitialized();
 
     const protocol = this.getProtocol(params.protocol);
-
-    // Clear adapter state for new transaction (Scallop tracks unstaked obligations)
-    if (params.protocol === LendingProtocol.Scallop) {
-      protocol.clearPendingState?.();
-    }
 
     // Get current position
     const position = await protocol.getPosition(this.userAddress);

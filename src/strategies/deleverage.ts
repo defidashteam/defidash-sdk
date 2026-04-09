@@ -110,6 +110,9 @@ export async function buildDeleverageTransaction(
   tx: Transaction,
   params: DeleverageBuildParams,
 ): Promise<void> {
+  // Reset per-TX adapter state (e.g., Scallop unstaked obligation tracking)
+  params.protocol.prepareForTransaction?.();
+
   const {
     protocol,
     flashLoanClient,

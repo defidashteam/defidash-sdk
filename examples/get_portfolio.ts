@@ -237,7 +237,12 @@ async function main() {
   );
   console.log(`  Fetched: ${passed}/${protocols.length} protocols`);
   if (failed > 0) {
-    console.log(`  Failed: ${results.filter((r) => !r.success).map((r) => r.protocol).join(", ")}`);
+    console.log(
+      `  Failed: ${results
+        .filter((r) => !r.success)
+        .map((r) => r.protocol)
+        .join(", ")}`,
+    );
   }
   console.log(
     "═══════════════════════════════════════════════════════════════════════════════\n",

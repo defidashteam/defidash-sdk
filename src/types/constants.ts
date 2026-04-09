@@ -111,6 +111,19 @@ export const SUPPORTED_COIN_TYPES: string[] = [
 ];
 
 /**
+ * Supported flash loan assets
+ *
+ * Maps coin name (used by ScallopFlashLoanClient) to full coin type.
+ * Currently only USDC; extend when adding USDT or other stablecoin flash loans.
+ */
+export const SUPPORTED_FLASH_LOAN_ASSETS = {
+  usdc: COIN_TYPES.USDC,
+  // usdt: COIN_TYPES.USDT,  // TODO: enable when Scallop supports USDT flash loans
+} as const;
+
+export type FlashLoanAsset = keyof typeof SUPPORTED_FLASH_LOAN_ASSETS;
+
+/**
  * Common coin type shortcuts
  *
  * Convenience exports for the most commonly used coin types.

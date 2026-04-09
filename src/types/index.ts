@@ -46,8 +46,10 @@ export {
   COIN_DECIMALS,
   UNSUPPORTED_COIN_TYPES,
   SUPPORTED_COIN_TYPES,
+  SUPPORTED_FLASH_LOAN_ASSETS,
   LEVERAGE_MULTIPLIER_BUFFER,
 } from "./constants";
+export type { FlashLoanAsset } from "./constants";
 
 // Protocol interface and types
 export type {

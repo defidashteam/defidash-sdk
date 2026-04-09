@@ -64,6 +64,8 @@ export interface ScallopFlashLoanClientOptions {
   coinTypes?: ScallopCoinTypes;
   /** Full override of core IDs */
   coreIds?: Partial<ScallopCoreIds>;
+  /** SuiClient for on-chain queries (fee rates) */
+  suiClient?: SuiClient;
 }
 
 type TransactionArg = ReturnType<Transaction["splitCoins"]>;
@@ -88,6 +90,7 @@ type TransactionArg = ReturnType<Transaction["splitCoins"]>;
 export class ScallopFlashLoanClient {
   private coreIds: ScallopCoreIds;
   private coinTypes: ScallopCoinTypes;
+  private suiClient?: SuiClient;
 
   constructor(options: ScallopFlashLoanClientOptions = {}) {
     // Merge defaults with overrides
@@ -104,6 +107,8 @@ export class ScallopFlashLoanClient {
       ...DEFAULT_COIN_TYPES,
       ...options.coinTypes,
     };
+
+    this.suiClient = options.suiClient;
   }
 
   /**
@@ -215,13 +220,31 @@ export class ScallopFlashLoanClient {
   }
 
   /**
-   * Calculate flash loan fee.
+   * Query on-chain flash loan fee for a given amount and coin.
    *
-   * On-chain fee is currently 0 for all coin types (verified 2026-04).
-   * The FLASHLOAN_FEES_TABLE stores feeNumerator=0 for every entry.
-   * This method returns 0n accordingly.
+   * Reads the fee rate from Scallop's FLASHLOAN_FEES_TABLE via RPC,
+   * then calculates: fee = amount * feeRate.
    *
-   * If Scallop enables fees in the future, use fetchFlashLoanFeeRate() instead.
+   * @param amount - Loan amount in raw units
+   * @param coinName - Coin name (e.g., "usdc")
+   * @returns Fee in raw units
+   */
+  async getFlashLoanFee(amount: bigint, coinName: string): Promise<bigint> {
+    if (!this.suiClient) {
+      return 0n;
+    }
+    const coinType = this.getCoinType(coinName);
+    const rate = await ScallopFlashLoanClient.fetchFlashLoanFeeRate(
+      this.suiClient,
+      coinType,
+    );
+    if (rate === 0) return 0n;
+    return BigInt(Math.ceil(Number(amount) * rate));
+  }
+
+  /**
+   * Static helper — always returns 0n.
+   * @deprecated Use instance getFlashLoanFee() instead.
    */
   static calculateFee(_amount: bigint): bigint {
     return 0n;
