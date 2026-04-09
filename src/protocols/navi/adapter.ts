@@ -1,22 +1,21 @@
 /**
- * DeFi Dash SDK - Navi Protocol Adapter
+ * DeFi Dash SDK - Navi Protocol Adapter (Direct moveCall)
  *
- * Implements ILendingProtocol for Navi
+ * @naviprotocol/lending SDK를 사용하지 않고 직접 moveCall을 구성한다.
+ * NaviClient가 transaction-building을 담당하고,
+ * query 함수들은 Navi API + devInspect로 직접 구현한다.
+ *
+ * Move Contract 호출 체인:
+ *   NaviClient → incentive_v3 모듈 (진입점) → lending 모듈 (핵심 로직)
+ *
+ * 참조:
+ *   src/protocols/navi/client.ts — direct moveCall 클라이언트
+ *   src/protocols/navi/addresses.ts — 타입 정의 + API fetcher
+ *   docs/navi-direct-movecall-guide.md — 상세 가이드
  */
 
 import { Transaction } from "@mysten/sui/transactions";
 import { SuiClient } from "@mysten/sui/client";
-import {
-  depositCoinPTB,
-  withdrawCoinPTB,
-  borrowCoinPTB,
-  repayCoinPTB,
-  getPools,
-  getLendingState,
-  updateOraclePricesPTB,
-  getPriceFeeds,
-  getHealthFactor,
-} from "@naviprotocol/lending";
 import {
   ILendingProtocol,
   PositionInfo,
@@ -29,35 +28,28 @@ import {
   Position,
 } from "../../types";
 import { normalizeCoinType } from "../../utils";
+import { RAY } from "../../shared/constants";
 import { getReserveByCoinType } from "../suilend/constants";
 import { getTokenPrice } from "@7kprotocol/sdk-ts";
+import { NaviClient } from "./client";
+import { fetchNaviConfig, type NaviPool } from "./addresses";
 
-// Navi SDK returns balances with 9 decimal precision internally
+// ── Constants ────────────────────────────────────────────────────────────────
+
+// Navi stores balances with 9 decimal precision internally
 const NAVI_BALANCE_DECIMALS = 9;
 
-/**
- * Navi lending protocol adapter
- */
+// ── Adapter ──────────────────────────────────────────────────────────────────
+
 export class NaviAdapter implements ILendingProtocol {
   readonly name = "navi";
-  readonly consumesRepaymentCoin = true; // Navi's repayCoinPTB consumes entire coin
-  private suiClient!: SuiClient;
-  private pools: any[] = [];
-  private priceFeeds: any[] = [];
+  readonly consumesRepaymentCoin = true;
+  private client!: NaviClient;
   private initialized = false;
 
   async initialize(suiClient: SuiClient): Promise<void> {
-    this.suiClient = suiClient;
-
-    // Fetch pools
-    const poolsResult = await getPools({ env: "prod" });
-    this.pools = Array.isArray(poolsResult)
-      ? poolsResult
-      : Object.values(poolsResult);
-
-    // Fetch price feeds
-    this.priceFeeds = await getPriceFeeds({ env: "prod" });
-
+    const { config, pools, priceFeeds } = await fetchNaviConfig(suiClient);
+    this.client = new NaviClient(config, pools, priceFeeds, suiClient);
     this.initialized = true;
   }
 
@@ -67,34 +59,130 @@ export class NaviAdapter implements ILendingProtocol {
     }
   }
 
-  private getPool(coinType: string) {
-    const normalized = normalizeCoinType(coinType);
-    return this.pools.find((p) => {
-      const poolCoinType = normalizeCoinType(p.coinType ?? p.suiCoinType ?? "");
-      return poolCoinType === normalized;
-    });
+  private getPool(coinType: string): NaviPool | undefined {
+    return this.client.getPool(coinType);
   }
 
-  private getPriceFeed(coinType: string) {
-    const normalized = normalizeCoinType(coinType);
-    return this.priceFeeds.find(
-      (f: any) => normalizeCoinType(f.coinType) === normalized,
-    );
+  // ── Transaction Methods (NaviClient에 위임) ──────────────────────────────
+
+  async deposit(
+    tx: Transaction,
+    coin: any,
+    coinType: string,
+    _userAddress: string,
+  ): Promise<void> {
+    this.ensureInitialized();
+
+    const pool = this.getPool(coinType);
+    if (!pool) throw new Error(`Pool not found for ${coinType}`);
+
+    // coin의 value를 amount로 사용 — Navi entry_deposit은 amount 인자 필요
+    // SDK에서는 coin::value()로 가져왔지만, leverage에서는 이미 정확한 금액의 coin을 전달하므로
+    // coin::value를 moveCall로 읽어서 전달
+    const [coinValue] = tx.moveCall({
+      target: "0x2::coin::value",
+      arguments: [typeof coin === "string" ? tx.object(coin) : coin],
+      typeArguments: [pool.suiCoinType],
+    });
+
+    this.client.deposit(tx, coin, coinType, coinValue as any);
   }
+
+  async withdraw(
+    tx: Transaction,
+    coinType: string,
+    amount: string,
+    _userAddress: string,
+  ): Promise<any> {
+    this.ensureInitialized();
+    return this.client.withdraw(tx, coinType, BigInt(amount));
+  }
+
+  async borrow(
+    tx: Transaction,
+    coinType: string,
+    amount: string,
+    _userAddress: string,
+    _skipOracle = false,
+  ): Promise<any> {
+    this.ensureInitialized();
+    return this.client.borrow(tx, coinType, BigInt(amount));
+  }
+
+  async repay(
+    tx: Transaction,
+    coinType: string,
+    coin: any,
+    _userAddress: string,
+  ): Promise<void> {
+    this.ensureInitialized();
+
+    const pool = this.getPool(coinType);
+    if (!pool) throw new Error(`Pool not found for ${coinType}`);
+
+    // coin의 전체 value를 repay amount로 전달
+    const coinValue = tx.moveCall({
+      target: "0x2::coin::value",
+      arguments: [typeof coin === "string" ? tx.object(coin) : coin],
+      typeArguments: [pool.suiCoinType],
+    });
+
+    this.client.repay(tx, coin, coinType, coinValue as any);
+  }
+
+  async refreshOracles(
+    tx: Transaction,
+    coinTypes: string[],
+    _userAddress: string,
+    options?: { skipPyth?: boolean },
+  ): Promise<void> {
+    this.ensureInitialized();
+
+    // Move 컨트랙트 확인 결과:
+    //   user_health_factor() → get_user_assets(storage, user)로 유저 포지션 asset만 순회
+    //   → 각 asset의 calculate_value() → get_token_price(oracle_id) 호출
+    //   → is_valid 체크 (timestamp <= update_interval)
+    // 따라서 전체 35개 feed가 아닌, 유저 포지션 관련 asset만 갱신하면 충분.
+    //
+    // skipPyth=true (deleverage):
+    //   7k swap 내부에서 Pyth updatePriceFeeds를 호출하므로,
+    //   oracle refresh에서도 Pyth를 호출하면 같은 PTB에서 hot potato 충돌.
+    //   skipPyth=true면 update_single_price_v2만 호출하고,
+    //   PriceInfoObject는 on-chain 기존 데이터(keeper/봇이 수초마다 갱신)를 사용.
+    //
+    // skipPyth=false (기본값, leverage):
+    //   Pyth VAA를 직접 갱신하여 PriceInfoObject를 fresh하게 만든 뒤
+    //   update_single_price_v2가 읽도록 한다.
+    const feeds = coinTypes
+      .map((ct) => this.client.getPriceFeed(ct))
+      .filter((f): f is NonNullable<typeof f> => f != null);
+
+    if (feeds.length === 0) return;
+    await this.client.refreshOracles(tx, feeds, options);
+  }
+
+  /**
+   * Pyth PriceInfoObject만 갱신하는 pre-flight TX 빌드.
+   * Deleverage 2-TX 패턴에서 첫 번째 TX로 사용.
+   */
+  async buildPythPreflightTx(tx: Transaction): Promise<void> {
+    this.ensureInitialized();
+    await this.client.buildPythPreflightTx(tx);
+  }
+
+  // ── Query Methods (직접 구현) ──────────────────────────────────────────
 
   async getPosition(userAddress: string): Promise<PositionInfo | null> {
     this.ensureInitialized();
 
-    const lendingState = await getLendingState(userAddress, { env: "prod" });
+    const lendingState = await this.fetchLendingState(userAddress);
     if (lendingState.length === 0) return null;
 
     const activePositions = lendingState.filter(
       (p) => BigInt(p.supplyBalance) > 0 || BigInt(p.borrowBalance) > 0,
     );
-
     if (activePositions.length === 0) return null;
 
-    // Build all supply and borrow positions
     const supplies: AssetPosition[] = [];
     const allBorrows: AssetPosition[] = [];
 
@@ -102,7 +190,8 @@ export class NaviAdapter implements ILendingProtocol {
       const poolCoinType = normalizeCoinType(pos.pool.coinType);
       const reserve = getReserveByCoinType(poolCoinType);
       const decimals = reserve?.decimals || 9;
-      const symbol = reserve?.symbol || poolCoinType.split("::").pop() || "???";
+      const symbol =
+        reserve?.symbol || poolCoinType.split("::").pop() || "???";
 
       if (BigInt(pos.supplyBalance) > 0) {
         const amount = BigInt(pos.supplyBalance);
@@ -111,7 +200,7 @@ export class NaviAdapter implements ILendingProtocol {
           amount,
           symbol,
           coinType: poolCoinType,
-          decimals: NAVI_BALANCE_DECIMALS, // Navi uses 9 decimals internally
+          decimals: NAVI_BALANCE_DECIMALS,
           valueUsd:
             (Number(amount) / Math.pow(10, NAVI_BALANCE_DECIMALS)) * price,
         });
@@ -119,9 +208,11 @@ export class NaviAdapter implements ILendingProtocol {
 
       if (BigInt(pos.borrowBalance) > 0) {
         const rawAmount = BigInt(pos.borrowBalance);
-        // Convert from Navi's 9 decimal precision to native decimals
+        // 올림(ceil) 변환: 내림하면 실제 debt보다 적게 계산되어
+        // deleverage 시 repay가 불완전 → withdraw에서 user_is_unhealthy abort 1600
+        const divisor = BigInt(10 ** (NAVI_BALANCE_DECIMALS - decimals));
         const amount =
-          rawAmount / BigInt(10 ** (NAVI_BALANCE_DECIMALS - decimals));
+          (rawAmount + divisor - 1n) / divisor;
         const price = await getTokenPrice(poolCoinType);
         allBorrows.push({
           amount,
@@ -133,13 +224,14 @@ export class NaviAdapter implements ILendingProtocol {
       }
     }
 
-    // Primary = largest by USD value
-    const collateral = [...supplies].sort((a, b) => b.valueUsd - a.valueUsd)[0] ?? null;
+    const collateral =
+      [...supplies].sort((a, b) => b.valueUsd - a.valueUsd)[0] ?? null;
     if (!collateral) return null;
 
-    const debt = allBorrows.length > 0
-      ? [...allBorrows].sort((a, b) => b.valueUsd - a.valueUsd)[0]
-      : null;
+    const debt =
+      allBorrows.length > 0
+        ? [...allBorrows].sort((a, b) => b.valueUsd - a.valueUsd)[0]
+        : null;
 
     const totalSupplyUsd = supplies.reduce((s, p) => s + p.valueUsd, 0);
     const totalDebtUsd = allBorrows.reduce((s, p) => s + p.valueUsd, 0);
@@ -159,119 +251,12 @@ export class NaviAdapter implements ILendingProtocol {
     };
   }
 
-  async deposit(
-    tx: Transaction,
-    coin: any,
-    coinType: string,
-    userAddress: string,
-  ): Promise<void> {
-    this.ensureInitialized();
-
-    const pool = this.getPool(coinType);
-    if (!pool) {
-      throw new Error(`Pool not found for ${coinType}`);
-    }
-
-    // Navi's depositCoinPTB expects the coin directly
-    await depositCoinPTB(tx as any, pool, coin, {
-      env: "prod",
-    });
-  }
-
-  async withdraw(
-    tx: Transaction,
-    coinType: string,
-    amount: string,
-    userAddress: string,
-  ): Promise<any> {
-    this.ensureInitialized();
-
-    const pool = this.getPool(coinType);
-    if (!pool) {
-      throw new Error(`Pool not found for ${coinType}`);
-    }
-
-    const withdrawnCoin = await withdrawCoinPTB(
-      tx as any,
-      pool,
-      Number(amount),
-      { env: "prod" },
-    );
-
-    return withdrawnCoin;
-  }
-
-  async borrow(
-    tx: Transaction,
-    coinType: string,
-    amount: string,
-    userAddress: string,
-    skipOracle = false,
-  ): Promise<any> {
-    this.ensureInitialized();
-
-    const pool = this.getPool(coinType);
-    if (!pool) {
-      throw new Error(`Pool not found for ${coinType}`);
-    }
-
-    const borrowedCoin = await borrowCoinPTB(tx as any, pool, Number(amount), {
-      env: "prod",
-    });
-
-    return borrowedCoin;
-  }
-
-  async repay(
-    tx: Transaction,
-    coinType: string,
-    coin: any,
-    userAddress: string,
-  ): Promise<void> {
-    this.ensureInitialized();
-
-    const pool = this.getPool(coinType);
-    if (!pool) {
-      throw new Error(`Pool not found for ${coinType}`);
-    }
-
-    await repayCoinPTB(tx as any, pool, coin, {
-      env: "prod",
-    });
-  }
-
-  async refreshOracles(
-    tx: Transaction,
-    coinTypes: string[],
-    _userAddress: string,
-  ): Promise<void> {
-    this.ensureInitialized();
-
-    // Navi's calculator::calculate_value requires ALL pool oracles to be fresh,
-    // not just the assets being operated on. Refresh all available feeds to avoid
-    // abort 1502 during withdraw/borrow health factor checks.
-    const feedsToUpdate =
-      this.priceFeeds.length > 0 ? this.priceFeeds : coinTypes
-        .map((ct) => this.getPriceFeed(ct))
-        .filter(Boolean);
-
-    if (feedsToUpdate.length > 0) {
-      await updateOraclePricesPTB(tx as any, feedsToUpdate, {
-        env: "prod",
-        updatePythPriceFeeds: true,
-      });
-    }
-  }
-
-  /**
-   * Get aggregated portfolio
-   */
   async getAccountPortfolio(address: string): Promise<AccountPortfolio> {
     this.ensureInitialized();
 
     const [lendingState, healthFactor] = await Promise.all([
-      getLendingState(address, { env: "prod" }),
-      getHealthFactor(address, { env: "prod" }),
+      this.fetchLendingState(address),
+      this.fetchHealthFactor(address),
     ]);
 
     const positions: Position[] = [];
@@ -280,45 +265,31 @@ export class NaviAdapter implements ILendingProtocol {
     let borrowLimitUsd = 0;
     let liquidationThresholdUsd = 0;
 
-    for (const state of lendingState as any[]) {
-      const coinType = normalizeCoinType(
-        state.coinType ?? state.pool?.coinType ?? "",
-      );
+    for (const state of lendingState) {
+      const coinType = normalizeCoinType(state.pool?.coinType ?? "");
       const reserve = getReserveByCoinType(coinType);
       const symbol = reserve?.symbol || "UNKNOWN";
-      const price = parseFloat(
-        state.pool?.oracle?.price ?? state.pool?.price ?? "0",
-      );
+      const poolCoinType = normalizeCoinType(state.pool?.suiCoinType ?? coinType);
+      const price = await getTokenPrice(poolCoinType);
 
       const supplyRaw = BigInt(state.supplyBalance ?? 0);
       const borrowRaw = BigInt(state.borrowBalance ?? 0);
 
-      // Return APY as decimal (e.g., 0.03 for 3%) to match Suilend format
-      // Navi returns APY in percentage (e.g., 3.161 for 3.161%)
-      // Convert to decimal to match Suilend format
-      const getApy = (raw: any) => {
-        const val = parseFloat(raw ?? "0");
-        return val / 100;
-      };
+      const getApy = (raw: any) => parseFloat(raw ?? "0") / 100;
 
       if (supplyRaw > 0) {
-        // Navi internal balances are 9 decimals
-        const amount = Number(supplyRaw) / Math.pow(10, NAVI_BALANCE_DECIMALS);
+        const amount =
+          Number(supplyRaw) / Math.pow(10, NAVI_BALANCE_DECIMALS);
         const valueUsd = amount * price;
         totalCollateralUsd += valueUsd;
 
-        // Get LTV and liquidation threshold from pool
         const liqThreshold = parseFloat(
           state.pool?.liquidationFactor?.threshold ?? "0.8",
         );
-        const ltv = liqThreshold - 0.05; // Safety margin, same as getMarkets
+        const ltv = liqThreshold - 0.05;
 
         borrowLimitUsd += valueUsd * ltv;
         liquidationThresholdUsd += valueUsd * liqThreshold;
-
-        const supplyApy = getApy(
-          state.pool?.supplyApy ?? state.pool?.supplyIncentiveApyInfo?.apy,
-        );
 
         positions.push({
           protocol: LendingProtocol.Navi,
@@ -327,18 +298,17 @@ export class NaviAdapter implements ILendingProtocol {
           side: "supply",
           amount,
           valueUsd,
-          apy: supplyApy,
+          apy: getApy(
+            state.pool?.supplyIncentiveApyInfo?.apy,
+          ),
         });
       }
 
       if (borrowRaw > 0) {
-        const amount = Number(borrowRaw) / Math.pow(10, NAVI_BALANCE_DECIMALS);
+        const amount =
+          Number(borrowRaw) / Math.pow(10, NAVI_BALANCE_DECIMALS);
         const valueUsd = amount * price;
         totalDebtUsd += valueUsd;
-
-        const borrowApy = getApy(
-          state.pool?.borrowApy ?? state.pool?.borrowIncentiveApyInfo?.apy,
-        );
 
         positions.push({
           protocol: LendingProtocol.Navi,
@@ -347,12 +317,13 @@ export class NaviAdapter implements ILendingProtocol {
           side: "borrow",
           amount,
           valueUsd,
-          apy: borrowApy,
+          apy: getApy(
+            state.pool?.borrowIncentiveApyInfo?.apy,
+          ),
         });
       }
     }
 
-    // Calculate net APY and annual earnings
     const netValueUsd = totalCollateralUsd - totalDebtUsd;
     let weightedSupplyApy = 0;
     let weightedBorrowApy = 0;
@@ -365,116 +336,60 @@ export class NaviAdapter implements ILendingProtocol {
       }
     }
 
-    // Net APY on equity = (supply earnings - borrow costs) / net value
     const supplyEarnings = totalCollateralUsd * weightedSupplyApy;
     const borrowCosts = totalDebtUsd * weightedBorrowApy;
     const netApy =
       netValueUsd > 0 ? (supplyEarnings - borrowCosts) / netValueUsd : 0;
-    const totalAnnualNetEarningsUsd = supplyEarnings - borrowCosts;
 
     return {
       protocol: LendingProtocol.Navi,
       address,
-      healthFactor: parseFloat(healthFactor.toString()),
+      healthFactor,
       netValueUsd,
       totalCollateralUsd,
       totalDepositedUsd: totalCollateralUsd,
       totalDebtUsd,
-      weightedBorrowsUsd: totalDebtUsd, // Navi uses 1:1 weight for borrows
+      weightedBorrowsUsd: totalDebtUsd,
       borrowLimitUsd,
       liquidationThresholdUsd,
       positions,
       netApy,
-      totalAnnualNetEarningsUsd,
+      totalAnnualNetEarningsUsd: supplyEarnings - borrowCosts,
     };
   }
 
-  /**
-   * Get asset risk parameters for leverage calculations
-   *
-   * Navi uses:
-   * - ltv: Loan-to-Value ratio (RAY format, 10^27)
-   * - liquidation_threshold: Liquidation threshold from pool config
-   * - liquidation_bonus: Liquidation bonus from pool config
-   */
   async getAssetRiskParams(coinType: string): Promise<AssetRiskParams> {
     this.ensureInitialized();
 
     const pool = this.getPool(coinType);
-
     if (!pool) {
-      // Fallback to conservative defaults
-      return {
-        ltv: 0.5,
-        liquidationThreshold: 0.6,
-        liquidationBonus: 0.05,
-        maxMultiplier: 2.0,
-      };
+      throw new Error(`Navi: pool not found for ${normalizeCoinType(coinType)}`);
     }
 
-    // Navi stores ltv as a string/number that may be in RAY format (10^27) or percentage
-    // Common values: 650000000000000000000000000 (65% in RAY) or 0.65 or 65
-    let ltv = 0.5;
-    if (pool.ltv) {
-      const ltvValue = parseFloat(pool.ltv.toString());
-      // If value is very large (RAY format: 10^27), normalize
-      if (ltvValue > 1e20) {
-        ltv = ltvValue / 1e27;
-      } else if (ltvValue > 1) {
-        // Percentage format (e.g., 65 = 65%)
-        ltv = ltvValue / 100;
-      } else {
-        // Already 0-1 format
-        ltv = ltvValue;
-      }
+    const reserves = await this.client.getReserveData();
+    const reserve = reserves.find((r) => r.id === pool.id);
+    if (!reserve) {
+      throw new Error(`Navi: reserve not found for asset id ${pool.id} (${normalizeCoinType(coinType)})`);
     }
 
-    // Parse liquidation threshold similarly
-    let liquidationThreshold = 0.7;
-    if (pool.liquidationThreshold) {
-      const thresholdValue = parseFloat(pool.liquidationThreshold.toString());
-      if (thresholdValue > 1e20) {
-        liquidationThreshold = thresholdValue / 1e27;
-      } else if (thresholdValue > 1) {
-        liquidationThreshold = thresholdValue / 100;
-      } else {
-        liquidationThreshold = thresholdValue;
-      }
+    const ltv = Number(reserve.ltv) / RAY;
+    const liquidationThreshold = Number(reserve.liquidationThreshold) / RAY;
+    const liquidationBonus = Number(reserve.liquidationBonus) / RAY;
+
+    if (ltv <= 0 || ltv >= 1) {
+      throw new Error(`Navi: invalid ltv ${ltv} for ${normalizeCoinType(coinType)}`);
     }
 
-    // Parse liquidation bonus
-    let liquidationBonus = 0.05;
-    if (pool.liquidationBonus) {
-      const bonusValue = parseFloat(pool.liquidationBonus.toString());
-      if (bonusValue > 1e20) {
-        liquidationBonus = bonusValue / 1e27;
-      } else if (bonusValue > 1) {
-        liquidationBonus = bonusValue / 100;
-      } else {
-        liquidationBonus = bonusValue;
-      }
-    }
-
-    // Calculate max multiplier: 1 / (1 - ltv)
-    const maxMultiplier = ltv > 0 && ltv < 1 ? 1 / (1 - ltv) : 1;
-
-    return {
-      ltv,
-      liquidationThreshold,
-      liquidationBonus,
-      maxMultiplier,
-    };
+    const maxMultiplier = 1 / (1 - ltv);
+    return { ltv, liquidationThreshold, liquidationBonus, maxMultiplier };
   }
 
   /**
-   * Get current supply/borrow APY for an asset.
+   * On-chain reserve 데이터에서 APY를 계산한다.
+   * devInspect로 {uiGetter}::getter::get_reserve_data를 호출.
+   * rate는 RAY format (10^27)으로 이미 연간 rate이다.
    *
-   * Navi's Pool object (from getPools) already contains:
-   * - currentBorrowRate: raw per-second borrow rate
-   * - currentSupplyRate: raw per-second supply rate
-   * - supplyIncentiveApyInfo.apy / borrowIncentiveApyInfo.apy: incentive APY (as a string percent)
-   *
-   * We convert raw per-second rates to per-year APR then add incentive APY.
+   * Note: reward APY(incentive)는 on-chain에서 조회 불가 — 0으로 반환.
    */
   async getAssetApy(coinType: string): Promise<AssetApy> {
     this.ensureInitialized();
@@ -486,41 +401,35 @@ export class NaviAdapter implements ILendingProtocol {
       );
     }
 
-    // Navi's Pool (from getPools) already exposes pre-computed APY info:
-    //   supplyIncentiveApyInfo.apy   = effective supply APY (% string, e.g. "2.96")
-    //   supplyIncentiveApyInfo.vaultApr = base supply APR before incentives
-    //   borrowIncentiveApyInfo.vaultApr = gross borrow cost (% string)
-    //   borrowIncentiveApyInfo.apy    = net borrow APY after borrow incentives
-    //
-    // We use vaultApr as the base supply APY and borrowIncentiveApyInfo.vaultApr
-    // as the borrow APY (gross cost to borrower).
-    // Reward APY = supplyIncentiveApyInfo.apy - supplyIncentiveApyInfo.vaultApr
-    // (difference attributable to staking yield, vault rewards, etc.)
+    const reserves = await this.client.getReserveData();
+    const reserve = reserves.find((r) => r.id === pool.id);
 
-    const supplyInfo = pool.supplyIncentiveApyInfo ?? {};
-    const borrowInfo = pool.borrowIncentiveApyInfo ?? {};
+    if (!reserve) {
+      throw new Error(`Navi: reserve not found for asset id ${pool.id} (${normalizeCoinType(coinType)})`);
+    }
 
-    // Base supply APR (e.g., "2.96" → 0.0296)
-    const baseSupplyApr = parseFloat(supplyInfo.vaultApr ?? "0") / 100;
-    // Total effective supply APY including staking/vault rewards
-    const totalSupplyApy = parseFloat(supplyInfo.apy ?? "0") / 100;
-    // Extra reward beyond base (staking yield etc.)
-    const rewardApy = Math.max(0, totalSupplyApy - baseSupplyApr);
-
-    // Gross borrow APR (what borrowers pay before incentives)
-    const grossBorrowApr = parseFloat(borrowInfo.vaultApr ?? "0") / 100;
-    // Net effective borrow cost after borrow incentive rebates
-    // borrowInfo.apy = grossBorrowApr - boostedApr (rebate from NAVX/reward tokens)
-    const netBorrowApy =
-      parseFloat(borrowInfo.apy ?? borrowInfo.vaultApr ?? "0") / 100;
-    const borrowRewardApy = Math.max(0, grossBorrowApr - netBorrowApy);
+    // RAY (10^27) → decimal. rate는 이미 연간 rate.
+    const supplyApy = Number(reserve.currentSupplyRate) / RAY;
+    const borrowApy = Number(reserve.currentBorrowRate) / RAY;
 
     return {
-      supplyApy: baseSupplyApr,
-      rewardApy,
-      totalSupplyApy,
-      borrowApy: netBorrowApy,
-      borrowRewardApy,
+      supplyApy,
+      rewardApy: 0, // incentive reward는 on-chain getter에 미포함
+      totalSupplyApy: supplyApy,
+      borrowApy,
+      borrowRewardApy: 0,
     };
+  }
+
+  // ── Private: devInspect query helpers ──────────────────────────────────
+
+  /** NaviClient.getLendingState에 위임 */
+  private async fetchLendingState(address: string) {
+    return this.client.getLendingState(address);
+  }
+
+  /** NaviClient.getHealthFactor에 위임 */
+  private async fetchHealthFactor(address: string): Promise<number> {
+    return this.client.getHealthFactor(address);
   }
 }

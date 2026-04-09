@@ -252,13 +252,13 @@ for (const p of portfolios) {
 
 See [`examples/`](examples/) for full working examples:
 
-| File | Description |
-|------|-------------|
-| `leverage.ts` | Build and execute a leverage position |
-| `deleverage.ts` | Close a leverage position |
-| `preview_leverage.ts` | Preview leverage parameters before executing |
-| `find_best_route.ts` | Compare protocols and find optimal route |
-| `get_portfolio.ts` | Query positions and portfolio across protocols |
+| File                  | Description                                    |
+| --------------------- | ---------------------------------------------- |
+| `leverage.ts`         | Build and execute a leverage position          |
+| `deleverage.ts`       | Close a leverage position                      |
+| `preview_leverage.ts` | Preview leverage parameters before executing   |
+| `find_best_route.ts`  | Compare protocols and find optimal route       |
+| `get_portfolio.ts`    | Query positions and portfolio across protocols |
 
 ```bash
 # Setup environment
@@ -319,6 +319,34 @@ defi-dash-sdk/
     └── adding-new-protocol.md
 ```
 
+### After: Direct moveCall 아키텍처
+
+```
+DefiDash SDK (~2MB)                        ← 75% 크기 감소!
+  ├─ @pythnetwork/pyth-sui-js  ← Pyth oracle (3개 프로토콜 공유)
+  ├─ @7kprotocol/sdk-ts        ← DEX swap aggregation
+  ├─ @mysten/sui               ← Sui RPC + Transaction
+  └─ bignumber.js              ← 정밀 연산
+
+src/protocols/
+  navi/
+    addresses.ts   ← Object 주소 (API에서 snapshot)
+    client.ts      ← direct moveCall (deposit, borrow, withdraw, repay, oracle)
+    adapter.ts     ← ILendingProtocol 구현
+
+  scallop/
+    addresses.ts   ← Object 주소 + UpgradeCap resolve
+    client.ts      ← oracle refresh (xOracle 3-step) + obligation query
+    flash-loan.ts  ← flash loan direct moveCall
+    adapter.ts     ← ILendingProtocol 구현
+
+  suilend/
+    addresses.ts   ← Object 주소 + UpgradeCap resolve
+    client.ts      ← direct moveCall (2-step deposit, 2-3 step borrow...)
+    adapter.ts     ← ILendingProtocol 구현
+    calculators.ts ← APY 계산 (SDK에서 벤더링한 순수 수학)
+```
+
 ### Adding New Protocols
 
 New lending protocols can be added by extending `BaseProtocolAdapter`. The abstract class enforces compile-time method implementation — missing any required method produces a TypeScript build error.
@@ -329,15 +357,15 @@ See [`docs/adding-new-protocol.md`](docs/adding-new-protocol.md) for the full gu
 
 ## Environment Variables
 
-| Variable                     | Description                    | Default   |
-| ---------------------------- | ------------------------------ | --------- |
-| `SECRET_KEY`                 | Sui wallet secret key (base64) | Required  |
-| `SUI_FULLNODE_URL`           | Custom RPC endpoint            | Mainnet   |
-| `LEVERAGE_PROTOCOL`          | `suilend`, `navi`, or `scallop`| `suilend` |
-| `LEVERAGE_DEPOSIT_COIN_TYPE` | Asset symbol or coin type      | `XBTC`    |
-| `LEVERAGE_DEPOSIT_AMOUNT`    | Amount in raw units            | `1000`    |
-| `LEVERAGE_MULTIPLIER`        | Leverage multiplier            | `2`       |
-| `TX_MODE`                    | `dryrun` or `exec`             | `dryrun`  |
+| Variable                     | Description                     | Default   |
+| ---------------------------- | ------------------------------- | --------- |
+| `SECRET_KEY`                 | Sui wallet secret key (base64)  | Required  |
+| `SUI_FULLNODE_URL`           | Custom RPC endpoint             | Mainnet   |
+| `LEVERAGE_PROTOCOL`          | `suilend`, `navi`, or `scallop` | `suilend` |
+| `LEVERAGE_DEPOSIT_COIN_TYPE` | Asset symbol or coin type       | `XBTC`    |
+| `LEVERAGE_DEPOSIT_AMOUNT`    | Amount in raw units             | `1000`    |
+| `LEVERAGE_MULTIPLIER`        | Leverage multiplier             | `2`       |
+| `TX_MODE`                    | `dryrun` or `exec`              | `dryrun`  |
 
 ---
 

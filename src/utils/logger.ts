@@ -139,6 +139,7 @@ export function logStrategyResult(
 
     if (result.txDigest) {
       console.log(`   📝 TX: ${result.txDigest}`);
+      console.log(`   🔗 https://suiscan.xyz/mainnet/tx/${result.txDigest}`);
     }
 
     if (result.gasUsed) {

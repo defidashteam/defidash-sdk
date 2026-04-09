@@ -56,7 +56,9 @@ obligation_*.json
 update_test_imports.sh
 feature.md
 progress.md
+tmp
 
 # Brain/AI artifacts
 .gemini/
 .reports
+.context

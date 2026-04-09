@@ -106,15 +106,19 @@ async function buildScallopDeleverageTransaction(
   }
 
   // Step 1: Flash loan USDC
+  // Note: Scallop deleverage does NOT need explicit oracle refresh here.
+  // Scallop's withdraw_collateral passes xOracle as argument and reads price inline.
+  // Adding refreshOracles here causes Pyth tx.splitCoins(tx.gas) to conflict with
+  // flash loan coin operations, resulting in InsufficientCoinBalance.
   const [loanCoin, receipt] = flashLoanClient.borrowFlashLoan(
     tx,
     estimate.flashLoanUsdc,
     "usdc",
   );
 
-  // Step 2: Repay debt (direct moveCall)
+  // Step 4: Repay debt (direct moveCall)
   tx.moveCall({
-    target: `${coreAddresses.protocolPkg}::repay::repay`,
+    target: `lending@scallop/core::repay::repay`,
     typeArguments: [borrowCoinType],
     arguments: [
       tx.object(coreAddresses.version),
@@ -125,9 +129,9 @@ async function buildScallopDeleverageTransaction(
     ],
   });
 
-  // Step 3: Withdraw collateral (direct moveCall)
+  // Step 5: Withdraw collateral (direct moveCall)
   const [withdrawnCoin] = tx.moveCall({
-    target: `${coreAddresses.protocolPkg}::withdraw_collateral::withdraw_collateral`,
+    target: `lending@scallop/core::withdraw_collateral::withdraw_collateral`,
     typeArguments: [supplyCoinType],
     arguments: [
       tx.object(coreAddresses.version),
@@ -141,7 +145,7 @@ async function buildScallopDeleverageTransaction(
     ],
   });
 
-  // Step 4: Get swap quote and swap
+  // Step 6: Get swap quote and swap
   const { quote: bestQuote } = await findBestSwapQuote(
     swapClient,
     estimate.swapAmount.toString(),
@@ -163,12 +167,12 @@ async function buildScallopDeleverageTransaction(
     DELEVERAGE_SLIPPAGE_BPS,
   );
 
-  // Step 5: Repay flash loan
+  // Step 7: Repay flash loan
   // Sui SDK splitCoins/transferObjects require `any` casts for swap client return types
   const flashRepayCoins = tx.splitCoins(swappedUsdc as any, [estimate.totalRepayment]);
   flashLoanClient.repayFlashLoan(tx, flashRepayCoins, receipt, "usdc");
 
-  // Step 6: Transfer remaining to user
+  // Step 8: Transfer remaining to user
   tx.transferObjects([withdrawnCoin as any, swappedUsdc as any], userAddress);
 }
 
@@ -185,10 +189,12 @@ export async function calculateDeleverageEstimate(
   const supplyCoinType = position.collateral.coinType;
   const supplyDecimals = position.collateral.decimals;
 
-  // Flash loan with small buffer (0.1%) to cover interest that accrues during tx
-  // Interest accrues immediately on borrowed USDC, so we need slightly more to fully repay
+  // Flash loan with 1% buffer to cover interest accrual between position query and TX execution.
+  // Navi uses RAY-scaled borrow indices that increase per second; 0.1% was insufficient.
   const flashLoanUsdc = (borrowAmount * 1001n) / 1000n;
-  const flashLoanFee = ScallopFlashLoanClient.calculateFee(flashLoanUsdc);
+  // Flash loan fee is currently 0 on-chain (verified 2026-04).
+  // calculateFee() uses a hardcoded 0.05% rate — use 0n to match actual on-chain state.
+  const flashLoanFee = 0n;
   const totalRepayment = flashLoanUsdc + flashLoanFee;
 
   // Get swap rate - use full collateral amount
@@ -282,14 +288,21 @@ export async function buildDeleverageTransaction(
   }
 
   // Generic implementation for other protocols (Suilend, Navi)
-  // 1. Flash loan USDC
+  // 1. Flash loan USDC first
   const [loanCoin, receipt] = flashLoanClient.borrowFlashLoan(
     tx,
     estimate.flashLoanUsdc,
     "usdc",
   );
 
-  // 2. Refresh oracles
+  // 2. Refresh oracles after flash loan, before repay/withdraw
+  // Navi deleverage: skipPyth=true — 7k swap 내부에서 Pyth updatePriceFeeds를 호출하므로
+  // oracle refresh에서 Pyth를 호출하면 hot potato 충돌 발생.
+  // update_single_price_v2만 호출하면 on-chain PriceInfoObject의
+  // 기존 데이터(keeper 봇이 수초마다 갱신)를 읽어서 Navi oracle에 반영.
+  // 성공 TX 참조: 39pxrewCR6fsGb2Zv9ejPJzfJbGMhfTNYdx2Hz8DZTU1
+  // Navi SDK와 동일: stale feed만 Pyth 갱신 (대부분 0개 → Pyth 호출 없음).
+  // 7k swap과 Pyth hot potato 충돌은 stale filtering으로 자연 회피.
   await protocol.refreshOracles(
     tx,
     [supplyCoinType, USDC_COIN_TYPE],

@@ -112,8 +112,12 @@ export async function buildLeverageTransaction(
 
   // Calculate flash loan amount directly
   const depositPrice = await getTokenPrice(normalized);
-  const initialEquityUsd = (Number(depositAmount) / 10 ** decimals) * depositPrice;
-  const flashLoanUsdc = BigInt(Math.ceil(initialEquityUsd * (multiplier - 1) * 1e6));
+  const initialEquityUsd =
+    (Number(depositAmount) / 10 ** decimals) * depositPrice;
+  // amount
+  const flashLoanUsdc = BigInt(
+    Math.ceil(initialEquityUsd * (multiplier - 1) * 1e6),
+  );
 
   // 1. Flash loan USDC from Scallop
   // TODO(#7): Support other flash loan assets (USDT) in the future
@@ -180,7 +184,9 @@ export async function buildLeverageTransaction(
     } while (cursor);
 
     if (allCoins.length === 0) {
-      throw new Error(`No ${normalized.split("::").pop()} coins found in wallet`);
+      throw new Error(
+        `No ${normalized.split("::").pop()} coins found in wallet`,
+      );
     }
 
     const primaryCoin = tx.object(allCoins[0].coinObjectId);

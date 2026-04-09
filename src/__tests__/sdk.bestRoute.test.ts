@@ -184,19 +184,5 @@ describe('findBestLeverageRoute Integration', () => {
     expect(result.gasUsed).toBeGreaterThan(0n);
   }, 180_000);
 
-  // ── Error cases ──────────────────────────────────────────────────────────────
-  it('rejects when neither depositAmount nor depositValueUsd provided', async () => {
-    await expect(
-      sdk.findBestLeverageRoute({ depositAsset: 'SUI' }),
-    ).rejects.toThrow('Either depositAmount or depositValueUsd must be provided');
-  });
-
-  it('rejects unknown asset', async () => {
-    await expect(
-      sdk.findBestLeverageRoute({
-        depositAsset: 'FAKECOIN',
-        depositValueUsd: 100,
-      }),
-    ).rejects.toThrow();
-  });
+  // 입력값 검증 케이스는 sdk.bestRoute.unit.test.ts에서 커버.
 });

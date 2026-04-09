@@ -8,7 +8,6 @@
  * Scallop address types (fetched dynamically from SDK)
  */
 export interface ScallopCoreAddresses {
-  protocolPkg: string;
   version: string;
   market: string;
   coinDecimalsRegistry: string;
@@ -35,23 +34,6 @@ export interface ScallopAddresses {
   core: ScallopCoreAddresses;
   borrowIncentive: ScallopBorrowIncentiveAddresses;
   vesca: ScallopVeScaAddresses;
-}
-
-/**
- * Scallop obligation structure
- */
-export interface ScallopObligation {
-  id: string;
-  keyId: string;
-  locked: boolean;
-  collaterals: Array<{
-    coinType: string;
-    amount: bigint;
-  }>;
-  debts: Array<{
-    coinType: string;
-    amount: bigint;
-  }>;
 }
 
 /**
@@ -114,28 +96,3 @@ export const COIN_NAME_TO_TYPE_MAP: Record<string, string> = Object.fromEntries(
   Object.entries(COIN_TYPE_MAP).map(([type, name]) => [name, type])
 );
 
-/**
- * Get Scallop coin name from full coin type
- */
-export function getCoinName(coinType: string): string {
-  const normalized = coinType.toLowerCase();
-  const name = COIN_TYPE_MAP[coinType] || COIN_TYPE_MAP[normalized];
-  if (!name) {
-    throw new Error(`Unknown Scallop coin type: ${coinType}`);
-  }
-  return name;
-}
-
-/**
- * Get full coin type from Scallop coin name
- */
-export function getCoinType(coinName: string): string {
-  const type = COIN_NAME_TO_TYPE_MAP[coinName.toLowerCase()];
-  if (!type) {
-    throw new Error(`Unknown Scallop coin name: ${coinName}`);
-  }
-  return type;
-}
-
-// Export legacy alias for backwards compatibility
-export { COIN_TYPE_MAP as SCALLOP_COIN_TYPE_MAP };

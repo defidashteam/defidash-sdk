@@ -1,202 +1,70 @@
 /**
  * SDK Method: sdk.buildLeverageTransaction() + sdk.dryRun()  [Integration]
  *
- * Verifies that buildLeverageTransaction builds a valid PTB
- * and dryRun successfully simulates it on mainnet.
- *
- * Internal dependencies:
- *   - buildLeverageTransaction()     → strategies/leverage.ts
- *   - calculateLeveragePreview()     → flash loan amount calculation
- *   - ScallopFlashLoanClient         → flash loan borrow/repay
- *   - 7k Protocol swap               → USDC → collateral swap
- *   - protocol.deposit()             → lending deposit
- *   - protocol.borrow()              → USDC borrow for repayment
- *   - protocol.refreshOracles()      → oracle price update
+ * 프로토콜별 레버리지 TX 빌드 + dryRun 검증.
+ * 입력값 검증 케이스는 sdk.preview.unit.test.ts에서 커버.
  *
  * Run: npx vitest run src/__tests__/sdk.leverage.test.ts
  */
 
-import { describe, it, expect, beforeAll } from 'vitest';
-import * as dotenv from 'dotenv';
-dotenv.config({ path: '.env' });
+import { describe, it, expect, beforeAll } from "vitest";
+import * as dotenv from "dotenv";
+dotenv.config({ path: ".env" });
 
-import { DefiDashSDK, LendingProtocol } from '..';
-import { SuiClient, getFullnodeUrl } from '@mysten/sui/client';
-import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
-import { Transaction } from '@mysten/sui/transactions';
+import { DefiDashSDK, LendingProtocol } from "..";
+import { SuiClient, getFullnodeUrl } from "@mysten/sui/client";
+import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import { Transaction } from "@mysten/sui/transactions";
 
-// ── SDK Setup ─────────────────────────────────────────────────────────────────
 let sdk: DefiDashSDK;
 let address: string;
 
 const SECRET_KEY = process.env.SECRET_KEY || process.env.SUI_SECRET_KEY;
 
 beforeAll(async () => {
-  if (!SECRET_KEY) throw new Error('SECRET_KEY env is required');
+  if (!SECRET_KEY) throw new Error("SECRET_KEY env is required");
   const suiClient = new SuiClient({
-    url: process.env.SUI_FULLNODE_URL || getFullnodeUrl('mainnet'),
+    url: process.env.SUI_FULLNODE_URL || getFullnodeUrl("mainnet"),
   });
   const keypair = Ed25519Keypair.fromSecretKey(SECRET_KEY as any);
   address = keypair.getPublicKey().toSuiAddress();
   sdk = await DefiDashSDK.create(suiClient, keypair);
 }, 60_000);
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
+describe("sdk.buildLeverageTransaction + dryRun", () => {
+  it.each([
+    [LendingProtocol.Suilend, "SUI",  true ],   // Suilend SUI: expect success
+    [LendingProtocol.Navi,    "SUI",  false],   // Navi: oracle timing may fail
+    [LendingProtocol.Scallop, "SUI",  false],   // Scallop: oracle may be stale
+    [LendingProtocol.Suilend, "XBTC", false],
+    [LendingProtocol.Navi,    "XBTC", false],
+  ] as const)(
+    "%s %s $1 2x — TX builds (strict=%s)",
+    async (protocol, asset, strict) => {
+      const tx = new Transaction();
+      tx.setSender(address);
 
-describe('sdk.buildLeverageTransaction + dryRun', () => {
-  it('Suilend SUI $1 2x — dryRun succeeds', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
-
-    await sdk.buildLeverageTransaction(tx, {
-      protocol: LendingProtocol.Suilend,
-      depositAsset: 'SUI',
-      depositValueUsd: 1,
-      multiplier: 2.0,
-    });
-
-    const result = await sdk.dryRun(tx);
-
-    console.log(
-      `  Suilend SUI 2x → ${result.success ? 'SUCCESS' : 'FAILED: ' + result.error}` +
-        `${result.gasUsed ? ` (gas: ${(Number(result.gasUsed) / 1e9).toFixed(4)} SUI)` : ''}`,
-    );
-
-    expect(result.success).toBe(true);
-    expect(result.gasUsed).toBeDefined();
-    expect(result.gasUsed).toBeGreaterThan(0n);
-  }, 120_000);
-
-  it('Navi SUI $1 2x — builds transaction', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
-
-    // Navi may fail dryRun due to oracle timing issues;
-    // we verify the transaction builds without throwing
-    await sdk.buildLeverageTransaction(tx, {
-      protocol: LendingProtocol.Navi,
-      depositAsset: 'SUI',
-      depositValueUsd: 1,
-      multiplier: 2.0,
-    });
-
-    const result = await sdk.dryRun(tx);
-
-    console.log(
-      `  Navi SUI 2x → ${result.success ? 'SUCCESS' : 'FAILED: ' + result.error}` +
-        `${result.gasUsed ? ` (gas: ${(Number(result.gasUsed) / 1e9).toFixed(4)} SUI)` : ''}`,
-    );
-
-    // Build succeeded (dryRun may fail due to oracle staleness)
-    expect(result).toBeDefined();
-  }, 120_000);
-
-  it('Scallop SUI $1 2x — builds transaction', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
-
-    // Scallop requires updateAssetPricesQuick via its SDK builder for oracle updates.
-    // The generic buildLeverageTransaction path may fail dryRun with
-    // MoveAbort in price::get_price if oracles are stale.
-    await sdk.buildLeverageTransaction(tx, {
-      protocol: LendingProtocol.Scallop,
-      depositAsset: 'SUI',
-      depositValueUsd: 1,
-      multiplier: 2.0,
-    });
-
-    const result = await sdk.dryRun(tx);
-
-    console.log(
-      `  Scallop SUI 2x → ${result.success ? 'SUCCESS' : 'FAILED: ' + result.error}` +
-        `${result.gasUsed ? ` (gas: ${(Number(result.gasUsed) / 1e9).toFixed(4)} SUI)` : ''}`,
-    );
-
-    // Build succeeded (dryRun may fail due to Scallop oracle requirements)
-    expect(result).toBeDefined();
-  }, 120_000);
-
-  it('rejects depositAmount with depositValueUsd simultaneously', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
-
-    await expect(
-      sdk.buildLeverageTransaction(tx, {
-        protocol: LendingProtocol.Suilend,
-        depositAsset: 'SUI',
-        depositAmount: '1',
+      await sdk.buildLeverageTransaction(tx, {
+        protocol,
+        depositAsset: asset,
         depositValueUsd: 1,
         multiplier: 2.0,
-      }),
-    ).rejects.toThrow('Cannot provide both');
-  });
+      });
 
-  it('rejects when neither depositAmount nor depositValueUsd provided', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
+      const result = await sdk.dryRun(tx);
 
-    await expect(
-      sdk.buildLeverageTransaction(tx, {
-        protocol: LendingProtocol.Suilend,
-        depositAsset: 'SUI',
-        multiplier: 2.0,
-      }),
-    ).rejects.toThrow('Either depositAmount or depositValueUsd');
-  });
+      console.log(
+        `  ${protocol} ${asset} 2x → ${result.success ? "SUCCESS" : "FAILED: " + result.error}` +
+          `${result.gasUsed ? ` (gas: ${(Number(result.gasUsed) / 1e9).toFixed(4)} SUI)` : ""}`,
+      );
 
-  it('rejects multiplier <= 1', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
-
-    await expect(
-      sdk.buildLeverageTransaction(tx, {
-        protocol: LendingProtocol.Suilend,
-        depositAsset: 'SUI',
-        depositValueUsd: 1,
-        multiplier: 1.0,
-      }),
-    ).rejects.toThrow('Multiplier must be greater than 1');
-  });
-
-  it('rejects multiplier > protocol max', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
-
-    await expect(
-      sdk.buildLeverageTransaction(tx, {
-        protocol: LendingProtocol.Suilend,
-        depositAsset: 'SUI',
-        depositValueUsd: 1,
-        multiplier: 99.0,
-      }),
-    ).rejects.toThrow('exceeds protocol max');
-  }, 60_000);
-
-  it('rejects depositValueUsd = 0', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
-
-    await expect(
-      sdk.buildLeverageTransaction(tx, {
-        protocol: LendingProtocol.Suilend,
-        depositAsset: 'SUI',
-        depositValueUsd: 0,
-        multiplier: 2.0,
-      }),
-    ).rejects.toThrow('depositValueUsd must be positive');
-  });
-
-  it('rejects negative depositAmount', async () => {
-    const tx = new Transaction();
-    tx.setSender(address);
-
-    await expect(
-      sdk.buildLeverageTransaction(tx, {
-        protocol: LendingProtocol.Suilend,
-        depositAsset: 'SUI',
-        depositAmount: '-1',
-        multiplier: 2.0,
-      }),
-    ).rejects.toThrow('depositAmount must be positive');
-  });
+      if (strict) {
+        expect(result.success).toBe(true);
+        expect(result.gasUsed).toBeGreaterThan(0n);
+      } else {
+        expect(result).toBeDefined();
+      }
+    },
+    120_000,
+  );
 });

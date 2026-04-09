@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//Users/jeongseup/Workspace/DefiDash/docs/presentation/dummy_contract/**)",
+      "Bash(curl -s \"https://sdk.api.scallop.io/api/market/migrate\")",
+      "Bash(node -e \":*)"
+    ]
+  }
+}

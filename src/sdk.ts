@@ -5,10 +5,10 @@
  * Supports both Node.js (with keypair) and Browser (with wallet adapter)
  */
 
-import { SuiClient } from '@mysten/sui/client';
-import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
-import { Transaction } from '@mysten/sui/transactions';
-import { MetaAg, getTokenPrice } from '@7kprotocol/sdk-ts';
+import { SuiClient } from "@mysten/sui/client";
+import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import { Transaction, namedPackagesPlugin } from "@mysten/sui/transactions";
+import { MetaAg, getTokenPrice } from "@7kprotocol/sdk-ts";
 
 import {
   LendingProtocol,
@@ -23,13 +23,13 @@ import {
   BrowserDeleverageParams,
   FindBestRouteParams,
   LeverageRouteResult,
-} from './types';
+} from "./types";
 
-import { SuilendAdapter } from './protocols/suilend/adapter';
-import { NaviAdapter } from './protocols/navi/adapter';
-import { ScallopAdapter } from './protocols/scallop/adapter';
-import { ScallopFlashLoanClient } from './protocols/scallop/flash-loan';
-import { resolveCoinType, parseUnits, getDecimals } from './utils';
+import { SuilendAdapter } from "./protocols/suilend/adapter";
+import { NaviAdapter } from "./protocols/navi/adapter";
+import { ScallopAdapter } from "./protocols/scallop/adapter";
+import { ScallopFlashLoanClient } from "./protocols/scallop/flash-loan";
+import { resolveCoinType, parseUnits, getDecimals } from "./utils";
 import {
   SDKNotInitializedError,
   UnsupportedProtocolError,
@@ -37,12 +37,12 @@ import {
   NoDebtError,
   InvalidParameterError,
   KeypairRequiredError,
-} from './utils/errors';
-import { dryRunTransaction, executeTransaction } from './utils/execution';
-import { buildLeverageTransaction as buildLeverageTx } from './strategies/leverage';
-import { buildDeleverageTransaction as buildDeleverageTx } from './strategies/deleverage';
-import { previewLeverage as previewLeverageFn } from './strategies/leverage-preview';
-import { findBestLeverageRoute as findBestLeverageRouteFn } from './strategies/leverage-route';
+} from "./utils/errors";
+import { dryRunTransaction, executeTransaction } from "./utils/execution";
+import { buildLeverageTransaction as buildLeverageTx } from "./strategies/leverage";
+import { buildDeleverageTransaction as buildDeleverageTx } from "./strategies/deleverage";
+import { previewLeverage as previewLeverageFn } from "./strategies/leverage-preview";
+import { findBestLeverageRoute as findBestLeverageRouteFn } from "./strategies/leverage-route";
 
 /**
  * DeFi Dash SDK - Main entry point
@@ -118,7 +118,7 @@ export class DefiDashSDK {
     this.suiClient = suiClient;
 
     // Detect if keypair or address
-    if (typeof keypairOrAddress === 'string') {
+    if (typeof keypairOrAddress === "string") {
       // Browser mode: address only
       this._userAddress = keypairOrAddress;
     } else {
@@ -126,6 +126,13 @@ export class DefiDashSDK {
       this.keypair = keypairOrAddress;
       this._userAddress = keypairOrAddress.getPublicKey().toSuiAddress();
     }
+
+    // Register MVR (Move Registry) plugin for human-readable moveCall targets
+    // e.g. "@suilend/core::lending_market::create_obligation" → resolved to on-chain package ID
+    Transaction.registerGlobalSerializationPlugin(
+      "namedPackagesPlugin",
+      namedPackagesPlugin({ url: "https://mainnet.mvr.mystenlabs.com" }),
+    );
 
     // Initialize swap client
     this.swapClient = new MetaAg({
@@ -145,10 +152,10 @@ export class DefiDashSDK {
     await scallop.initialize(suiClient);
     this.protocols.set(LendingProtocol.Scallop, scallop);
 
-    // Initialize flash loan client with Scallop's addresses (always up-to-date)
+    // Initialize flash loan client with Scallop's addresses
+    // (protocolPkg resolved by MVR at TX serialization time)
     const scallopAddresses = scallop.getAddresses();
     this.flashLoanClient = new ScallopFlashLoanClient({
-      protocolPkg: scallopAddresses.core.protocolPkg,
       version: scallopAddresses.core.version,
       market: scallopAddresses.core.market,
     });
@@ -222,12 +229,12 @@ export class DefiDashSDK {
     const hasValueUsd = params.depositValueUsd != null;
     if (!hasAmount && !hasValueUsd) {
       throw new InvalidParameterError(
-        'Either depositAmount or depositValueUsd must be provided',
+        "Either depositAmount or depositValueUsd must be provided",
       );
     }
     if (hasAmount && hasValueUsd) {
       throw new InvalidParameterError(
-        'Cannot provide both depositAmount and depositValueUsd. Choose one.',
+        "Cannot provide both depositAmount and depositValueUsd. Choose one.",
       );
     }
 
@@ -259,7 +266,7 @@ export class DefiDashSDK {
     let depositAmountStr: string;
     if (hasValueUsd) {
       if (params.depositValueUsd! <= 0) {
-        throw new InvalidParameterError('depositValueUsd must be positive');
+        throw new InvalidParameterError("depositValueUsd must be positive");
       }
       const price = await getTokenPrice(coinType);
       const amountInToken = params.depositValueUsd! / price;
@@ -271,7 +278,7 @@ export class DefiDashSDK {
     const depositAmount = parseUnits(depositAmountStr, decimals);
 
     if (depositAmount <= 0n) {
-      throw new InvalidParameterError('depositAmount must be positive');
+      throw new InvalidParameterError("depositAmount must be positive");
     }
 
     await buildLeverageTx(tx, {
@@ -329,6 +336,24 @@ export class DefiDashSDK {
 
     if (position.debt.amount === 0n) {
       throw new NoDebtError();
+    }
+
+    // Navi deleverage: 2-TX pattern to avoid Pyth hot potato conflict with 7k swap.
+    // TX0 (pre-flight): Update Pyth PriceInfoObjects on-chain in a separate TX.
+    // TX1 (main):        refreshOracles(skipPyth=true) reads fresh PriceInfoObjects,
+    //                    7k swap can freely use Pyth without conflict.
+    // See context/7k_LOGIC.md for details.
+    if (params.protocol === LendingProtocol.Navi && this.keypair) {
+      const naviAdapter = protocol as NaviAdapter;
+      const preflightTx = new Transaction();
+      preflightTx.setSender(this.userAddress);
+      await naviAdapter.buildPythPreflightTx(preflightTx);
+      await executeTransaction(
+        this.suiClient,
+        this.keypair,
+        this.userAddress,
+        preflightTx,
+      );
     }
 
     await buildDeleverageTx(tx, {

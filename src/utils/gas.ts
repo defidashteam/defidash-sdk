@@ -6,14 +6,15 @@
 
 
 /**
- * Fixed gas budget for dry runs (0.2 SUI - enough for complex leverage operations)
+ * Fixed gas budget for dry runs (0.2 SUI)
+ * Oracle refresh를 필요한 feed만 갱신하므로 0.2 SUI면 충분.
  */
 export const DRYRUN_GAS_BUDGET = 200_000_000;
 
 /**
  * Default gas buffer percentage (20%)
  */
-export const DEFAULT_GAS_BUFFER_PERCENT = 20;
+const DEFAULT_GAS_BUFFER_PERCENT = 20;
 
 /**
  * Gas usage details from transaction execution

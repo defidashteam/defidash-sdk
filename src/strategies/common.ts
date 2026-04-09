@@ -5,70 +5,12 @@
  */
 
 import { MetaAg } from "@7kprotocol/sdk-ts";
-import { COIN_TYPES } from "../types";
-import { normalizeCoinType } from "../utils";
-
-// ── Scallop coin-name mapping ────────────────────────────────────────────────
-
-const SCALLOP_COIN_NAME_MAP: Record<string, string> = {
-  [COIN_TYPES.SUI]: "sui",
-  [COIN_TYPES.USDC]: "usdc",
-  [COIN_TYPES.wUSDC]: "wusdc",
-  [COIN_TYPES.wUSDT]: "wusdt",
-};
-
-/**
- * Resolve a full coin type to the Scallop SDK coin name
- * (e.g. "0x2::sui::SUI" → "sui", "0x…::usdc::USDC" → "usdc").
- */
-export function getScallopCoinName(coinType: string): string {
-  const normalized = normalizeCoinType(coinType);
-  return (
-    SCALLOP_COIN_NAME_MAP[normalized] ||
-    normalized.split("::").pop()?.toLowerCase() ||
-    "sui"
-  );
-}
 
 /**
  * Buffer multiplier for borrow interest that accrues immediately.
  * Applied to the flash loan repayment amount to ensure we borrow enough.
  */
 export const BORROW_FEE_BUFFER = 1.005;
-
-// ── Leverage amount calculations ─────────────────────────────────────────────
-
-export interface LeverageAmounts {
-  flashLoanUsdc: bigint;
-  flashLoanFee: bigint;
-  repaymentAmount: bigint;
-  borrowAmount: bigint;
-}
-
-/**
- * Pure computation of flash-loan and borrow amounts for a leverage loop.
- *
- * @param initialEquityUsd  User deposit value in USD
- * @param multiplier        Target leverage multiplier (e.g. 2.0)
- * @param calculateFeeFn    Fee calculator (default: ScallopFlashLoanClient.calculateFee)
- * @param borrowFeeBuffer   Multiplier buffer for borrow-interest accrual (default 1.003)
- */
-export function computeLeverageAmounts(
-  initialEquityUsd: number,
-  multiplier: number,
-  calculateFeeFn: (amount: bigint) => bigint,
-  borrowFeeBuffer = BORROW_FEE_BUFFER,
-): LeverageAmounts {
-  const flashLoanUsd = initialEquityUsd * (multiplier - 1);
-  const flashLoanUsdc = BigInt(Math.ceil(flashLoanUsd * 1e6));
-  const flashLoanFee = calculateFeeFn(flashLoanUsdc);
-  const repaymentAmount = flashLoanUsdc + flashLoanFee;
-  const borrowAmount = BigInt(
-    Math.ceil(Number(repaymentAmount) * borrowFeeBuffer),
-  );
-
-  return { flashLoanUsdc, flashLoanFee, repaymentAmount, borrowAmount };
-}
 
 // ── Swap-quote helper ────────────────────────────────────────────────────────
 

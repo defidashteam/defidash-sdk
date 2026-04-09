@@ -116,9 +116,7 @@ async function main() {
     multiplier,
   });
 
-  const result = dryRun
-    ? await sdk.dryRun(tx)
-    : await sdk.execute(tx);
+  const result = dryRun ? await sdk.dryRun(tx) : await sdk.execute(tx);
   logStrategyResult(result, "leverage", dryRun);
 
   logFooter("Example complete!");

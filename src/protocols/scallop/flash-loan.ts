@@ -6,8 +6,6 @@ import { SuiClient } from "@mysten/sui/client";
 const FLASHLOAN_FEES_TABLE_ID =
   "0x00481a93b819d744a7d79ecdc6c62c74f2f7cb4779316c4df640415817ac61bb";
 const FLASH_LOAN_FEE_DENOMINATOR = 10000;
-// Fallback if on-chain query fails (5 basis points = 0.05%)
-const FLASH_LOAN_DEFAULT_FEE_RATE = 0.0005;
 
 /**
  * Scallop Protocol Addresses
@@ -15,7 +13,6 @@ const FLASH_LOAN_DEFAULT_FEE_RATE = 0.0005;
  * Can be overridden via constructor
  */
 export interface ScallopCoreIds {
-  protocolPkg: string;
   version: string;
   market: string;
   coinDecimalsRegistry: string;
@@ -26,11 +23,8 @@ export interface ScallopCoinTypes {
   [coinName: string]: string;
 }
 
-// Default addresses - using LATEST protocol package from Move Registry
+// Default addresses (protocolPkg resolved by MVR at TX serialization time)
 const DEFAULT_CORE_IDS: ScallopCoreIds = {
-  // Latest protocol package (version 17) - updated 2026-01-10
-  protocolPkg:
-    "0xd384ded6b9e7f4d2c4c9007b0291ef88fbfed8e709bce83d2da69de2d79d013d",
   version: "0x07871c4b3c847a0f674510d4978d5cf6f960452795e8ff6f189fd2088a3f6ac7",
   market: "0xa757975255146dc9686aa823b7838b507f315d704f428cbadad2f4ea061939d9",
   coinDecimalsRegistry:
@@ -38,6 +32,8 @@ const DEFAULT_CORE_IDS: ScallopCoreIds = {
   xOracle: "0x93d5bf0936b71eb27255941e532fac33b5a5c7759e377b4923af0a1359ad494f",
 };
 
+// 이거 sdk 레벨이나
+// 컨트랙트 레벨에서 어떻게 가져오는거지?
 const DEFAULT_COIN_TYPES: ScallopCoinTypes = {
   sui: "0x2::sui::SUI",
   usdc: "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC",
@@ -60,8 +56,6 @@ const DEFAULT_COIN_TYPES: ScallopCoinTypes = {
 };
 
 export interface ScallopFlashLoanClientOptions {
-  /** Override default protocol package ID */
-  protocolPkg?: string;
   /** Override default version object ID */
   version?: string;
   /** Override default market object ID */
@@ -103,7 +97,6 @@ export class ScallopFlashLoanClient {
     };
 
     // Allow individual overrides
-    if (options.protocolPkg) this.coreIds.protocolPkg = options.protocolPkg;
     if (options.version) this.coreIds.version = options.version;
     if (options.market) this.coreIds.market = options.market;
 
@@ -138,21 +131,39 @@ export class ScallopFlashLoanClient {
    * @param amount - Amount to borrow (in smallest unit)
    * @param coinName - Coin name (e.g., 'sui', 'usdc')
    * @returns [loanCoin, receipt] - The borrowed coin and flash loan receipt
+   *
+   * Contract call chain:
+   *
+   * 1. flash_loan::borrow_flash_loan<T>(version, market, amount, ctx)
+   *    └─ version::assert_current_version(version)        — 컨트랙트 버전 검증
+   *    └─ borrow_flash_loan_internal<T>(market, amount, ctx)
+   *        ├─ market::assert_whitelist_access(market, ctx) — 호출자 화이트리스트 검증
+   *        ├─ assert!(is_base_asset_active(market, T))     — 자산 활성 상태 검증
+   *        └─ market::borrow_flash_loan<T>(market, amount, ctx)  [friend]
+   *            └─ reserve::borrow_flash_loan<T>(vault, amount, ctx)  [friend]
+   *                └─ borrow_flash_loan_internal<T>(vault, amount, 0, 1)
+   *                    ├─ balance_bag::split<T>(underlying_balances, amount)  — 풀에서 자산 인출
+   *                    ├─ fee = amount * fee_rate / 10000 + 1                 — 수수료 계산 (최소 1 unit)
+   *                    └─ return (Balance<T>, FlashLoan<T>{ loan_amount, fee }) — Hot Potato 생성
+   *
+   * @see tmp/scallop/contract/contracts/protocol/sources/user/flash_loan.move
+   * @see tmp/scallop/contract/contracts/protocol/sources/market/reserve.move:274
    */
   borrowFlashLoan(
     tx: Transaction,
     amount: number | bigint,
     coinName: string,
   ): [TransactionArg, TransactionArg] {
-    const { protocolPkg, version, market } = this.coreIds;
+    const { version, market } = this.coreIds;
     const coinType = this.getCoinType(coinName);
 
     const result = tx.moveCall({
-      target: `${protocolPkg}::flash_loan::borrow_flash_loan`,
+      target: `lending@scallop/core::flash_loan::borrow_flash_loan`,
       typeArguments: [coinType],
       arguments: [tx.object(version), tx.object(market), tx.pure.u64(amount)],
     });
 
+    // [0]: Coin<T>, [1]: FlashLoan<T> (Hot Potato — no drop ability, must be consumed by repayFlashLoan)
     return [result[0] as any, result[1] as any];
   }
 
@@ -163,6 +174,24 @@ export class ScallopFlashLoanClient {
    * @param coin - The coin to repay (must include fee)
    * @param receipt - The flash loan receipt (Hot Potato)
    * @param coinName - Coin name (e.g., 'sui', 'usdc')
+   *
+   * Contract call chain:
+   *
+   * 1. flash_loan::repay_flash_loan<T>(version, market, coin, loan, ctx)
+   *    └─ version::assert_current_version(version)                — 컨트랙트 버전 검증
+   *    └─ emit(RepayFlashLoanV2Event)                             — 상환 이벤트 발행
+   *    └─ if coin.value > loan_amount + fee:                      — 과납 시 잔액 반환
+   *    │    transfer::public_transfer(remaining, sender)
+   *    └─ market::repay_flash_loan(market, coin, loan)  [friend]
+   *        └─ reserve::repay_flash_loan<T>(vault, coin, flash_loan)  [friend]
+   *            ├─ FlashLoan { loan_amount, fee } = flash_loan     — Hot Potato 소비 (구조 분해)
+   *            ├─ assert!(repaid >= loan_amount + fee)            — 상환액 충분한지 검증
+   *            ├─ balance_sheet.cash += collected_fee              — 수수료를 프로토콜 수익으로 기록
+   *            ├─ balance_sheet.revenue += collected_fee
+   *            └─ balance_bag::join(underlying_balances, coin)    — 자산을 풀로 반환
+   *
+   * @see tmp/scallop/contract/contracts/protocol/sources/user/flash_loan.move:112
+   * @see tmp/scallop/contract/contracts/protocol/sources/market/reserve.move:301
    */
   repayFlashLoan(
     tx: Transaction,
@@ -170,11 +199,11 @@ export class ScallopFlashLoanClient {
     receipt: TransactionArg,
     coinName: string,
   ): void {
-    const { protocolPkg, version, market } = this.coreIds;
+    const { version, market } = this.coreIds;
     const coinType = this.getCoinType(coinName);
 
     tx.moveCall({
-      target: `${protocolPkg}::flash_loan::repay_flash_loan`,
+      target: `lending@scallop/core::flash_loan::repay_flash_loan`,
       typeArguments: [coinType],
       arguments: [
         tx.object(version),
@@ -186,13 +215,16 @@ export class ScallopFlashLoanClient {
   }
 
   /**
-   * Calculate flash loan fee using hardcoded rate (0.05% = 5 basis points)
-   * For the live on-chain rate, use fetchFlashLoanFeeRate() instead.
+   * Calculate flash loan fee.
+   *
+   * On-chain fee is currently 0 for all coin types (verified 2026-04).
+   * The FLASHLOAN_FEES_TABLE stores feeNumerator=0 for every entry.
+   * This method returns 0n accordingly.
+   *
+   * If Scallop enables fees in the future, use fetchFlashLoanFeeRate() instead.
    */
-  static calculateFee(amount: bigint): bigint {
-    const FEE_RATE = 5n;
-    const FEE_DENOMINATOR = 10000n;
-    return (amount * FEE_RATE) / FEE_DENOMINATOR;
+  static calculateFee(_amount: bigint): bigint {
+    return 0n;
   }
 
   /**
@@ -211,75 +243,48 @@ export class ScallopFlashLoanClient {
     suiClient: SuiClient,
     coinType: string,
   ): Promise<number> {
-    try {
-      // Normalize: remove leading 0x if present, then re-add for comparison
-      const normalizedType = coinType.startsWith("0x")
-        ? coinType.slice(2)
-        : coinType;
+    // Normalize: remove leading 0x if present, then re-add for comparison
+    const normalizedType = coinType.startsWith("0x")
+      ? coinType.slice(2)
+      : coinType;
 
-      let cursor: string | null | undefined = null;
-      let hasNextPage = false;
+    let cursor: string | null | undefined = null;
+    let hasNextPage = false;
 
-      do {
-        const resp = await suiClient.getDynamicFields({
+    do {
+      const resp = await suiClient.getDynamicFields({
+        parentId: FLASHLOAN_FEES_TABLE_ID,
+        limit: 50,
+        cursor,
+      });
+
+      for (const field of resp.data) {
+        const fieldObj = await suiClient.getDynamicFieldObject({
           parentId: FLASHLOAN_FEES_TABLE_ID,
-          limit: 50,
-          cursor,
+          name: field.name,
         });
 
-        for (const field of resp.data) {
-          const fieldObj = await suiClient.getDynamicFieldObject({
-            parentId: FLASHLOAN_FEES_TABLE_ID,
-            name: field.name,
-          });
+        if (fieldObj.data?.content?.dataType === "moveObject") {
+          const fields = (fieldObj.data.content as any).fields;
+          // coin type stored without leading 0x in the table
+          const storedTypeName: string | undefined =
+            fields?.name?.fields?.name;
+          const feeNumerator = Number(fields?.value ?? 0);
 
-          if (fieldObj.data?.content?.dataType === "moveObject") {
-            const fields = (fieldObj.data.content as any).fields;
-            // coin type stored without leading 0x in the table
-            const storedTypeName: string | undefined =
-              fields?.name?.fields?.name;
-            const feeNumerator = Number(fields?.value ?? 0);
-
-            if (
-              storedTypeName &&
-              storedTypeName.toLowerCase() === normalizedType.toLowerCase()
-            ) {
-              return feeNumerator / FLASH_LOAN_FEE_DENOMINATOR;
-            }
+          if (
+            storedTypeName &&
+            storedTypeName.toLowerCase() === normalizedType.toLowerCase()
+          ) {
+            return feeNumerator / FLASH_LOAN_FEE_DENOMINATOR;
           }
         }
+      }
 
-        hasNextPage = resp.hasNextPage;
-        cursor = resp.nextCursor;
-      } while (hasNextPage);
+      hasNextPage = resp.hasNextPage;
+      cursor = resp.nextCursor;
+    } while (hasNextPage);
 
-      // Coin type not found in table — return default
-      return FLASH_LOAN_DEFAULT_FEE_RATE;
-    } catch {
-      return FLASH_LOAN_DEFAULT_FEE_RATE;
-    }
+    throw new Error(`Scallop: flash loan fee rate not found for ${coinType}`);
   }
 
-  /**
-   * Fetch latest addresses from Scallop API
-   * Use this to update the client when SDK is outdated
-   */
-  static async fetchFromAPI(
-    addressId: string = "67c44a103fe1b8c454eb9699",
-  ): Promise<ScallopCoreIds> {
-    const res = await fetch(
-      `https://sui.apis.scallop.io/addresses/${addressId}`,
-    );
-    const data = await res.json();
-
-    return {
-      protocolPkg: data.mainnet.core.packages.protocol.id,
-      version: data.mainnet.core.version,
-      market: data.mainnet.core.market,
-      coinDecimalsRegistry: data.mainnet.core.coinDecimalsRegistry,
-      xOracle: data.mainnet.core.oracles?.xOracle,
-    };
-  }
 }
-
-export default ScallopFlashLoanClient;

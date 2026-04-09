@@ -148,11 +148,13 @@ export interface ILendingProtocol {
    * @param tx - Transaction to add refresh commands to
    * @param coinTypes - Coin types to refresh oracles for
    * @param userAddress - User's address (for obligation lookup)
+   * @param options - Optional: { skipPyth: true } to skip Pyth VAA update (avoids hot potato conflict)
    */
   refreshOracles(
     tx: Transaction,
     coinTypes: string[],
     userAddress: string,
+    options?: { skipPyth?: boolean },
   ): Promise<void>;
 
   /**
@@ -207,7 +209,6 @@ export interface IScallopProtocol extends ILendingProtocol {
   /** Get Scallop on-chain addresses (core, borrowIncentive, vesca) */
   getAddresses(): {
     core: {
-      protocolPkg: string;
       version: string;
       market: string;
       coinDecimalsRegistry: string;

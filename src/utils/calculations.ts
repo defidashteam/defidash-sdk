@@ -7,6 +7,20 @@
 import { formatUnits } from "./format";
 
 /**
+ * Convert APR to APY using daily compounding.
+ *
+ * APY = (1 + APR/365)^365 - 1
+ *
+ * Used by Suilend (piecewise linear interpolation result) and
+ * Scallop (interest_model on-chain rate). Navi on-chain already
+ * returns annual rate directly (no conversion needed).
+ */
+export function aprToApy(apr: number): number {
+  if (apr <= 0) return 0;
+  return Math.pow(1 + apr / 365, 365) - 1;
+}
+
+/**
  * Convert amount from raw units to human-readable number
  *
  * Wrapper around formatUnits that returns a number instead of string.
