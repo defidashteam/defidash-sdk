@@ -183,8 +183,11 @@ export class SuilendAdapter implements ILendingProtocol {
       throw new Error("No obligation found for withdrawal");
     }
 
+    // Suilend withdraw_ctokens expects cToken amount, not liquidity amount.
+    // Convert: ctokenAmount = liquidityAmount * ctokenSupply / totalSupply
     const cap = caps[0];
-    const result = this.client.withdraw(tx, coinType, BigInt(amount), cap.id);
+    const ctokenAmount = this.client.liquidityToCtoken(coinType, BigInt(amount));
+    const result = this.client.withdraw(tx, coinType, ctokenAmount, cap.id);
     return result[0];
   }
 

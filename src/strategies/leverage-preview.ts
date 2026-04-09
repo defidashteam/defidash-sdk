@@ -4,32 +4,17 @@
  * Pure-calculation module for previewing a leveraged position without executing.
  */
 
-import { SuiClient } from "@mysten/sui/client";
-import { MetaAg, getTokenPrice } from "@7kprotocol/sdk-ts";
+import { getTokenPrice } from "@7kprotocol/sdk-ts";
 import {
-  ILendingProtocol,
   LeveragePreview,
+  PreviewLeverageDeps,
+  PreviewLeverageParams,
   COIN_TYPES,
 } from "../types";
 import { ScallopFlashLoanClient } from "../protocols/scallop/flash-loan";
 import { parseUnits, getDecimals } from "../utils";
 import { calculateLiquidationMetrics } from "../utils/calculations";
 import { InvalidParameterError } from "../utils/errors";
-
-// ── Dependency injection ─────────────────────────────────────────────────────
-
-export interface PreviewLeverageDeps {
-  protocol: ILendingProtocol;
-  swapClient: MetaAg;
-  suiClient: SuiClient;
-}
-
-export interface PreviewLeverageParams {
-  coinType: string;
-  depositAmount?: string;
-  depositValueUsd?: number;
-  multiplier: number;
-}
 
 // ── Main function ────────────────────────────────────────────────────────────
 
@@ -145,9 +130,7 @@ export async function previewLeverage(
 
     const actualTotalToken = depositAmountHuman + actualAmountOut;
     effectiveMultiplier =
-      actualAmountOut > 0
-        ? actualTotalToken / depositAmountHuman
-        : multiplier;
+      actualAmountOut > 0 ? actualTotalToken / depositAmountHuman : multiplier;
   }
 
   return {

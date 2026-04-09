@@ -167,7 +167,7 @@ export class ScallopAdapter implements ILendingProtocol {
     let debtItems: any[] = [];
 
     for (const obl of obligations) {
-      const details = await this.client.queryObligation(obl.id);
+      const details = await this.client.queryObligation(obl.id, this.coreAddresses.market);
       if (details && (details.collaterals.length > 0 || details.debts.length > 0)) {
         collaterals = details.collaterals;
         debtItems = details.debts;

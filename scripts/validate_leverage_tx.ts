@@ -123,34 +123,44 @@ const LEVERAGE_FLOW: ExpectedStep[] = [
 
 const DELEVERAGE_FLOW: ExpectedStep[] = [
   {
-    name: "1. Flash loan borrow (Scallop)",
+    name: "1. Unstake obligation (Scallop only, if locked)",
+    match: (l) => l === "scallop:unstake",
+    required: false,
+  },
+  {
+    name: "2. Flash loan borrow (Scallop)",
     match: (l) => l === "scallop:flash_loan_borrow",
     required: true,
   },
   {
-    name: "2. Oracle refresh",
+    name: "3. Oracle refresh (Pyth VAA + protocol oracle)",
     match: (l) =>
       l.includes("oracle") || l.includes("pyth") || l === "navi:oracle_refresh",
-    required: false, // Scallop passes xOracle inline to withdraw_collateral
+    required: true, // Required: withdraw_collateral checks price::get_price (stale → abort 0x401)
   },
   {
-    name: "3. Repay debt",
+    name: "4. Repay debt",
     match: (l) => l.includes(":repay") && !l.includes("flash"),
     required: true,
   },
   {
-    name: "4. Withdraw collateral",
+    name: "5. Withdraw collateral",
     match: (l) => l.includes(":withdraw"),
     required: true,
   },
   {
-    name: "5. 7k swap (collateral → USDC)",
+    name: "6. 7k swap (collateral → USDC)",
     match: (l) => l === "7k:swap",
     required: true,
   },
   {
-    name: "6. Flash loan repay (Scallop)",
+    name: "7. Flash loan repay (Scallop)",
     match: (l) => l === "scallop:flash_loan_repay",
+    required: true,
+  },
+  {
+    name: "8. Transfer remaining to user",
+    match: (l) => l === "sui:transferobjects",
     required: true,
   },
 ];
@@ -252,13 +262,17 @@ function validate(commands: TxCommand[], rawTxData: any): void {
     const typeArgs = cmd.moveCall?.type_arguments?.length
       ? ` <${cmd.moveCall.type_arguments.map((t: string) => t.split("::").pop()).join(", ")}>`
       : "";
-    console.log(`  [${String(i).padStart(2)}] ${label.padEnd(35)} ${target}${typeArgs}`);
+    console.log(
+      `  [${String(i).padStart(2)}] ${label.padEnd(35)} ${target}${typeArgs}`,
+    );
   });
 
   // Auto-detect: deleverage has repay+withdraw BEFORE swap, leverage has deposit+borrow AFTER swap
-  const hasRepayBeforeSwap = labels.some((l, i) =>
-    (l.includes(":repay") && !l.includes("flash")) &&
-    labels.findIndex((l2) => l2 === "7k:swap") > i
+  const hasRepayBeforeSwap = labels.some(
+    (l, i) =>
+      l.includes(":repay") &&
+      !l.includes("flash") &&
+      labels.findIndex((l2) => l2 === "7k:swap") > i,
   );
   const flowType = hasRepayBeforeSwap ? "deleverage" : "leverage";
   const flow = flowType === "deleverage" ? DELEVERAGE_FLOW : LEVERAGE_FLOW;
@@ -282,9 +296,7 @@ function validate(commands: TxCommand[], rawTxData: any): void {
         console.log(`  ⏭️  ${step.name} — skipped (optional)`);
       }
     } else {
-      console.log(
-        `  ✅ ${step.name} — cmd[${matchIdx}] ${labels[matchIdx]}`,
-      );
+      console.log(`  ✅ ${step.name} — cmd[${matchIdx}] ${labels[matchIdx]}`);
       lastMatchIdx = matchIdx;
     }
   }
@@ -303,7 +315,9 @@ function validate(commands: TxCommand[], rawTxData: any): void {
   console.log(`  TX Status:  ${status}`);
   console.log(`  Type:       ${flowType}`);
   console.log(`  Commands:   ${commands.length}`);
-  console.log(`  Flow Check: ${allPassed ? "✅ ALL PASSED" : "❌ ISSUES FOUND"}`);
+  console.log(
+    `  Flow Check: ${allPassed ? "✅ ALL PASSED" : "❌ ISSUES FOUND"}`,
+  );
   console.log(`\n  Gas Breakdown:`);
   console.log(`    Computation: ${(computation / 1e9).toFixed(6)} SUI`);
   console.log(`    Storage:     ${(storage / 1e9).toFixed(6)} SUI`);

@@ -17,7 +17,7 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { previewLeverage } from "../strategies/leverage-preview";
-import type { PreviewLeverageDeps } from "../strategies/leverage-preview";
+import type { PreviewLeverageDeps } from "../types";
 import { COIN_TYPES } from "../types";
 
 // ── Mock helpers ─────────────────────────────────────────────────────────────

@@ -558,6 +558,27 @@ export class SuilendDirectClient {
     return { deposits, borrows };
   }
 
+  // ── Conversions ────────────────────────────────────────────────────────
+
+  /**
+   * Convert liquidity amount → cToken amount.
+   * Inverse of the cToken → liquidity conversion in getObligation().
+   * ctokenAmount = liquidityAmount * ctokenSupply / totalSupply
+   */
+  liquidityToCtoken(coinType: string, liquidityAmount: bigint): bigint {
+    const reserve = this.findReserve(coinType);
+    const ctokenSupply = BigInt(reserve.ctokenSupply);
+    if (ctokenSupply === 0n) return liquidityAmount;
+
+    const available = BigInt(reserve.availableAmount);
+    const borrowed = BigInt(reserve.borrowedAmount) / WAD;
+    const spreadFees = BigInt(reserve.unclaimedSpreadFees) / WAD;
+    const totalSupply = available + borrowed - spreadFees;
+    if (totalSupply === 0n) return liquidityAmount;
+
+    return (liquidityAmount * ctokenSupply) / totalSupply;
+  }
+
   // ── Accessors ──────────────────────────────────────────────────────────
 
   getReserves(): ReserveInfo[] {

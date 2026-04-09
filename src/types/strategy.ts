@@ -2,8 +2,11 @@
  * Strategy parameters and results
  */
 
+import { SuiClient } from "@mysten/sui/client";
+import { MetaAg } from "@7kprotocol/sdk-ts";
 import { LendingProtocol } from "./common";
 import { PositionInfo } from "./position";
+import { ILendingProtocol, IFlashLoanClient } from "./protocol";
 
 /**
  * Result of strategy execution
@@ -147,4 +150,64 @@ export interface LeverageRouteResult {
 
   /** Protocols that failed (for debugging) */
   failedProtocols: Array<{ protocol: LendingProtocol; error: string }>;
+}
+
+// ── Build / Preview Parameter Types ─────────────────────────────────────────
+
+/**
+ * Parameters for building a leverage transaction
+ */
+export interface LeverageBuildParams {
+  protocol: ILendingProtocol;
+  flashLoanClient: IFlashLoanClient;
+  swapClient: MetaAg;
+  suiClient: SuiClient;
+  userAddress: string;
+  depositCoinType: string;
+  depositAmount: bigint;
+  multiplier: number;
+}
+
+/**
+ * Parameters for building a deleverage transaction
+ */
+export interface DeleverageBuildParams {
+  protocol: ILendingProtocol;
+  flashLoanClient: IFlashLoanClient;
+  swapClient: MetaAg;
+  suiClient: SuiClient;
+  userAddress: string;
+  position: PositionInfo;
+}
+
+/**
+ * Estimated costs and profits for a deleverage operation
+ */
+export interface DeleverageEstimate {
+  flashLoanUsdc: bigint;
+  flashLoanFee: bigint;
+  totalRepayment: bigint;
+  swapAmount: bigint;
+  keepCollateral: bigint;
+  estimatedUsdcProfit: bigint;
+  totalProfitUsd: number;
+}
+
+/**
+ * Dependencies for leverage preview (pure calculation, no TX building)
+ */
+export interface PreviewLeverageDeps {
+  protocol: ILendingProtocol;
+  swapClient: MetaAg;
+  suiClient: SuiClient;
+}
+
+/**
+ * Input parameters for leverage preview
+ */
+export interface PreviewLeverageParams {
+  coinType: string;
+  depositAmount?: string;
+  depositValueUsd?: number;
+  multiplier: number;
 }

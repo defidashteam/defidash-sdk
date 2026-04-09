@@ -23,6 +23,11 @@ export type {
   FindBestRouteParams,
   LeverageRoute,
   LeverageRouteResult,
+  LeverageBuildParams,
+  DeleverageBuildParams,
+  DeleverageEstimate,
+  PreviewLeverageDeps,
+  PreviewLeverageParams,
 } from "./strategy";
 
 // Configuration types
@@ -46,6 +51,7 @@ export {
 
 // Protocol interface and types
 export type {
+  IFlashLoanClient,
   ILendingProtocol,
   IScallopProtocol,
   MarketReserve,

@@ -206,6 +206,7 @@ export class ScallopClient {
    */
   async queryObligation(
     obligationId: string,
+    marketId?: string,
   ): Promise<{
     collaterals: Array<{ coinType: string; amount: bigint }>;
     debts: Array<{ coinType: string; amount: bigint }>;
@@ -224,7 +225,15 @@ export class ScallopClient {
     //
     // Dynamic field의 value:
     //   collateral → { amount: u64 }
-    //   debt → { amount: u64, borrow_index: u256 } (Debt struct)
+    //   debt → { amount: u64, borrow_index: u64 } (Debt struct)
+
+    // Market borrow index 조회 (debt accrual 계산용)
+    // actual_debt = stored_amount * market_borrow_index / obligation_borrow_index
+    // See: obligation_debts::accrue_interest() in Move contract
+    let marketBorrowIndices: Map<string, bigint> | null = null;
+    if (marketId) {
+      marketBorrowIndices = await this.getMarketBorrowIndices(marketId);
+    }
 
     const collTableId = fields.collaterals?.fields?.table?.fields?.id?.id;
     if (collTableId) {
@@ -262,7 +271,18 @@ export class ScallopClient {
           });
           const fFields = (fieldObj.data?.content as any)?.fields;
           const coinType = fFields?.name?.fields?.name ?? "";
-          const amount = BigInt(fFields?.value?.fields?.amount ?? 0);
+          const storedAmount = BigInt(fFields?.value?.fields?.amount ?? 0);
+          const storedBorrowIndex = BigInt(fFields?.value?.fields?.borrow_index ?? 0);
+
+          // Accrue interest: actual_debt = stored * market_index / obligation_index
+          let amount = storedAmount;
+          if (marketBorrowIndices && storedBorrowIndex > 0n) {
+            const marketIndex = marketBorrowIndices.get(coinType);
+            if (marketIndex && marketIndex > storedBorrowIndex) {
+              amount = (storedAmount * marketIndex) / storedBorrowIndex;
+            }
+          }
+
           if (amount > 0n) {
             debts.push({ coinType: `0x${coinType}`, amount });
           }
@@ -273,6 +293,47 @@ export class ScallopClient {
     }
 
     return { collaterals, debts };
+  }
+
+  /**
+   * Market의 borrow_dynamics에서 각 coin type별 current borrow_index 조회.
+   * Returns Map<typeName (without 0x prefix), borrow_index>.
+   */
+  private async getMarketBorrowIndices(
+    marketId: string,
+  ): Promise<Map<string, bigint>> {
+    const result = new Map<string, bigint>();
+    try {
+      const marketFields = await getObjectFields(this.suiClient, marketId);
+      if (!marketFields) return result;
+
+      const bdTableId =
+        marketFields.borrow_dynamics?.fields?.table?.fields?.id?.id;
+      if (!bdTableId) return result;
+
+      const dynFields = await this.suiClient.getDynamicFields({
+        parentId: bdTableId,
+      });
+      for (const df of dynFields.data) {
+        try {
+          const fieldObj = await this.suiClient.getDynamicFieldObject({
+            parentId: bdTableId,
+            name: df.name,
+          });
+          const fFields = (fieldObj.data?.content as any)?.fields;
+          const typeName = fFields?.name?.fields?.name ?? "";
+          const borrowIndex = BigInt(fFields?.value?.fields?.borrow_index ?? 0);
+          if (typeName && borrowIndex > 0n) {
+            result.set(typeName, borrowIndex);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // fallback: return empty map, caller uses stored amount as-is
+    }
+    return result;
   }
 
   // ── Market APY Query ──────────────────────────────────────────────────────

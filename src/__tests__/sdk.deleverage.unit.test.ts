@@ -20,7 +20,7 @@
 
 import { describe, it, expect, vi } from "vitest";
 import { calculateDeleverageEstimate } from "../strategies/deleverage";
-import type { DeleverageBuildParams } from "../strategies/deleverage";
+import type { DeleverageBuildParams } from "../types";
 import { COIN_TYPES } from "../types";
 
 // Mock external dependencies

@@ -5,27 +5,14 @@
  */
 
 import { Transaction } from "@mysten/sui/transactions";
-import { SuiClient } from "@mysten/sui/client";
-import { MetaAg, getTokenPrice } from "@7kprotocol/sdk-ts";
+import { getTokenPrice } from "@7kprotocol/sdk-ts";
 import {
-  ILendingProtocol,
+  LeverageBuildParams,
   USDC_COIN_TYPE,
   UNSUPPORTED_COIN_TYPES,
 } from "../types";
-import { ScallopFlashLoanClient } from "../protocols/scallop/flash-loan";
 import { normalizeCoinType, getDecimals } from "../utils";
 import { findBestSwapQuote, BORROW_FEE_BUFFER } from "./common";
-
-export interface LeverageBuildParams {
-  protocol: ILendingProtocol;
-  flashLoanClient: ScallopFlashLoanClient;
-  swapClient: MetaAg;
-  suiClient: SuiClient;
-  userAddress: string;
-  depositCoinType: string;
-  depositAmount: bigint;
-  multiplier: number;
-}
 
 /**
  * Build leverage transaction as a Programmable Transaction Block (PTB)

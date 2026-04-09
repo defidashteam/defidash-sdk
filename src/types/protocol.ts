@@ -56,6 +56,29 @@ export interface AssetApy {
 }
 
 /**
+ * Flash loan client interface
+ *
+ * Abstracts flash loan operations so strategy code doesn't depend
+ * on a concrete implementation (e.g., ScallopFlashLoanClient).
+ */
+export interface IFlashLoanClient {
+  /** Borrow a flash loan. Returns [loanCoin, receipt] */
+  borrowFlashLoan(
+    tx: Transaction,
+    amount: number | bigint,
+    coinName: string,
+  ): [any, any];
+
+  /** Repay a flash loan using the receipt (hot potato) */
+  repayFlashLoan(
+    tx: Transaction,
+    coin: any,
+    receipt: any,
+    coinName: string,
+  ): void;
+}
+
+/**
  * Common interface for all lending protocol adapters
  */
 export interface ILendingProtocol {

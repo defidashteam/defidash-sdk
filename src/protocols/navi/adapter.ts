@@ -190,8 +190,7 @@ export class NaviAdapter implements ILendingProtocol {
       const poolCoinType = normalizeCoinType(pos.pool.coinType);
       const reserve = getReserveByCoinType(poolCoinType);
       const decimals = reserve?.decimals || 9;
-      const symbol =
-        reserve?.symbol || poolCoinType.split("::").pop() || "???";
+      const symbol = reserve?.symbol || poolCoinType.split("::").pop() || "???";
 
       if (BigInt(pos.supplyBalance) > 0) {
         const amount = BigInt(pos.supplyBalance);
@@ -211,8 +210,7 @@ export class NaviAdapter implements ILendingProtocol {
         // 올림(ceil) 변환: 내림하면 실제 debt보다 적게 계산되어
         // deleverage 시 repay가 불완전 → withdraw에서 user_is_unhealthy abort 1600
         const divisor = BigInt(10 ** (NAVI_BALANCE_DECIMALS - decimals));
-        const amount =
-          (rawAmount + divisor - 1n) / divisor;
+        const amount = (rawAmount + divisor - 1n) / divisor;
         const price = await getTokenPrice(poolCoinType);
         allBorrows.push({
           amount,
@@ -269,7 +267,9 @@ export class NaviAdapter implements ILendingProtocol {
       const coinType = normalizeCoinType(state.pool?.coinType ?? "");
       const reserve = getReserveByCoinType(coinType);
       const symbol = reserve?.symbol || "UNKNOWN";
-      const poolCoinType = normalizeCoinType(state.pool?.suiCoinType ?? coinType);
+      const poolCoinType = normalizeCoinType(
+        state.pool?.suiCoinType ?? coinType,
+      );
       const price = await getTokenPrice(poolCoinType);
 
       const supplyRaw = BigInt(state.supplyBalance ?? 0);
@@ -278,8 +278,7 @@ export class NaviAdapter implements ILendingProtocol {
       const getApy = (raw: any) => parseFloat(raw ?? "0") / 100;
 
       if (supplyRaw > 0) {
-        const amount =
-          Number(supplyRaw) / Math.pow(10, NAVI_BALANCE_DECIMALS);
+        const amount = Number(supplyRaw) / Math.pow(10, NAVI_BALANCE_DECIMALS);
         const valueUsd = amount * price;
         totalCollateralUsd += valueUsd;
 
@@ -298,15 +297,12 @@ export class NaviAdapter implements ILendingProtocol {
           side: "supply",
           amount,
           valueUsd,
-          apy: getApy(
-            state.pool?.supplyIncentiveApyInfo?.apy,
-          ),
+          apy: getApy(state.pool?.supplyIncentiveApyInfo?.apy),
         });
       }
 
       if (borrowRaw > 0) {
-        const amount =
-          Number(borrowRaw) / Math.pow(10, NAVI_BALANCE_DECIMALS);
+        const amount = Number(borrowRaw) / Math.pow(10, NAVI_BALANCE_DECIMALS);
         const valueUsd = amount * price;
         totalDebtUsd += valueUsd;
 
@@ -317,9 +313,7 @@ export class NaviAdapter implements ILendingProtocol {
           side: "borrow",
           amount,
           valueUsd,
-          apy: getApy(
-            state.pool?.borrowIncentiveApyInfo?.apy,
-          ),
+          apy: getApy(state.pool?.borrowIncentiveApyInfo?.apy),
         });
       }
     }
@@ -363,13 +357,17 @@ export class NaviAdapter implements ILendingProtocol {
 
     const pool = this.getPool(coinType);
     if (!pool) {
-      throw new Error(`Navi: pool not found for ${normalizeCoinType(coinType)}`);
+      throw new Error(
+        `Navi: pool not found for ${normalizeCoinType(coinType)}`,
+      );
     }
 
     const reserves = await this.client.getReserveData();
     const reserve = reserves.find((r) => r.id === pool.id);
     if (!reserve) {
-      throw new Error(`Navi: reserve not found for asset id ${pool.id} (${normalizeCoinType(coinType)})`);
+      throw new Error(
+        `Navi: reserve not found for asset id ${pool.id} (${normalizeCoinType(coinType)})`,
+      );
     }
 
     const ltv = Number(reserve.ltv) / RAY;
@@ -377,7 +375,9 @@ export class NaviAdapter implements ILendingProtocol {
     const liquidationBonus = Number(reserve.liquidationBonus) / RAY;
 
     if (ltv <= 0 || ltv >= 1) {
-      throw new Error(`Navi: invalid ltv ${ltv} for ${normalizeCoinType(coinType)}`);
+      throw new Error(
+        `Navi: invalid ltv ${ltv} for ${normalizeCoinType(coinType)}`,
+      );
     }
 
     const maxMultiplier = 1 / (1 - ltv);
@@ -405,7 +405,9 @@ export class NaviAdapter implements ILendingProtocol {
     const reserve = reserves.find((r) => r.id === pool.id);
 
     if (!reserve) {
-      throw new Error(`Navi: reserve not found for asset id ${pool.id} (${normalizeCoinType(coinType)})`);
+      throw new Error(
+        `Navi: reserve not found for asset id ${pool.id} (${normalizeCoinType(coinType)})`,
+      );
     }
 
     // RAY (10^27) → decimal. rate는 이미 연간 rate.
