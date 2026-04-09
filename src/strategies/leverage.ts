@@ -14,7 +14,7 @@ import {
 } from "../types";
 import { normalizeCoinType, getDecimals } from "../utils";
 import { UnsupportedAssetError } from "../utils/errors";
-import { findBestSwapQuote, BORROW_FEE_BUFFER } from "./common";
+import { findBestSwapQuote } from "./common";
 
 export async function buildLeverageTransaction(
   tx: Transaction,
@@ -146,14 +146,11 @@ export async function buildLeverageTransaction(
   // 5. Deposit to lending protocol
   await protocol.deposit(tx, depositCoin, normalized, userAddress);
 
-  // 6. Calculate repayment amount (flash loan + fee + borrow interest buffer)
+  // 6. Calculate repayment amount (flash loan + fee)
+  // No borrow interest buffer needed: borrow → repay happens in the same PTB,
+  // so no interest accrues between them.
   const flashLoanFee = await flashLoanClient.getFlashLoanFee(flashLoanAmount, flashLoanAsset);
-  const repaymentAmount = flashLoanAmount + flashLoanFee;
-
-  // Add buffer for borrow interest that accrues immediately
-  const borrowAmount = BigInt(
-    Math.ceil(Number(repaymentAmount) * BORROW_FEE_BUFFER),
-  );
+  const borrowAmount = flashLoanAmount + flashLoanFee;
 
   // 7. Borrow stablecoin to repay flash loan
   const borrowedCoin = await protocol.borrow(

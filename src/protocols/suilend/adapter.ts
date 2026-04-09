@@ -63,7 +63,7 @@ export class SuilendAdapter implements ILendingProtocol {
     const cached = this.capsCache.get(userAddress);
     if (cached) return cached;
 
-    const caps = await this.getCaps(userAddress);
+    const caps = await this.client.getObligationOwnerCaps(userAddress);
     this.capsCache.set(userAddress, caps);
     return caps;
   }

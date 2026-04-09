@@ -15,10 +15,8 @@ import { findBestSwapQuote } from "./common";
 
 /**
  * Slippage tolerance for deleverage swaps (basis points).
- * Higher than leverage because deleverage swaps small collateral → USDC
- * where price impact and rounding are more significant.
  */
-const DELEVERAGE_SLIPPAGE_BPS = 500; // 5%
+const DELEVERAGE_SLIPPAGE_BPS = 50; // 0.5%
 
 /**
  * Calculate deleverage estimates
@@ -61,9 +59,11 @@ export async function calculateDeleverageEstimate(
     );
   }
 
-  // Calculate optimal swap amount.
-  // Buffer must exceed DELEVERAGE_SLIPPAGE_BPS to guarantee enough USDC after slippage.
-  const targetUsdcOut = (totalRepayment * 110n) / 100n;
+  // Calculate optimal swap amount using quote rate + slippage buffer.
+  // Quote gives us the actual rate (fullSwapOut / fullSwapIn).
+  // Add slippage margin so the swap output still covers totalRepayment.
+  // targetUsdcOut = totalRepayment / (1 - slippage) ≈ totalRepayment * (10000 + bps) / 10000
+  const targetUsdcOut = (totalRepayment * (10000n + BigInt(DELEVERAGE_SLIPPAGE_BPS))) / 10000n;
   const requiredSwapIn = (targetUsdcOut * fullSwapIn) / fullSwapOut;
   const actualSwapIn =
     requiredSwapIn > withdrawAmount ? withdrawAmount : requiredSwapIn;

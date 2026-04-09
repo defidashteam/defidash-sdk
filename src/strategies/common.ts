@@ -9,11 +9,6 @@ import { ILendingProtocol } from "../types";
 import { parseUnits, getDecimals } from "../utils";
 import { InvalidParameterError } from "../utils/errors";
 
-/**
- * Buffer multiplier for borrow interest that accrues immediately.
- * Applied to the flash loan repayment amount to ensure we borrow enough.
- */
-export const BORROW_FEE_BUFFER = 1.005;
 
 // ── Swap-quote helper ────────────────────────────────────────────────────────
 
