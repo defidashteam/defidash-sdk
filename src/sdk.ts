@@ -300,7 +300,12 @@ export class DefiDashSDK {
       const naviAdapter = protocol as NaviAdapter;
       const preflightTx = new Transaction();
       preflightTx.setSender(this.userAddress);
-      await naviAdapter.buildPythPreflightTx(preflightTx);
+      // Only refresh Pyth feeds for the assets this deleverage touches:
+      // the collateral being withdrawn and the USDC debt being repaid.
+      await naviAdapter.buildPythPreflightTx(preflightTx, [
+        position.collateral.coinType,
+        position.debt.coinType,
+      ]);
       await executeTransaction(
         this.suiClient,
         this.keypair,

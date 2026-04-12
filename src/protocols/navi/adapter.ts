@@ -164,9 +164,12 @@ export class NaviAdapter implements ILendingProtocol {
    * Pyth PriceInfoObject만 갱신하는 pre-flight TX 빌드.
    * Deleverage 2-TX 패턴에서 첫 번째 TX로 사용.
    */
-  async buildPythPreflightTx(tx: Transaction): Promise<void> {
+  async buildPythPreflightTx(
+    tx: Transaction,
+    coinTypes?: string[],
+  ): Promise<void> {
     this.ensureInitialized();
-    await this.client.buildPythPreflightTx(tx);
+    await this.client.buildPythPreflightTx(tx, coinTypes);
   }
 
   // ── Query Methods (직접 구현) ──────────────────────────────────────────
@@ -192,15 +195,19 @@ export class NaviAdapter implements ILendingProtocol {
       const symbol = reserve?.symbol || poolCoinType.split("::").pop() || "???";
 
       if (BigInt(pos.supplyBalance) > 0) {
-        const amount = BigInt(pos.supplyBalance);
+        // Convert Navi's 10^9 normalized supplyBalance → actual coin base units.
+        // Floor (truncate) so callers never over-request in withdraw_v2,
+        // which would fail with InsufficientCoinBalance.
+        const rawAmount = BigInt(pos.supplyBalance);
+        const divisor = BigInt(10 ** (NAVI_BALANCE_DECIMALS - decimals));
+        const amount = rawAmount / divisor;
         const price = await getTokenPrice(poolCoinType);
         supplies.push({
           amount,
           symbol,
           coinType: poolCoinType,
-          decimals: NAVI_BALANCE_DECIMALS,
-          valueUsd:
-            (Number(amount) / Math.pow(10, NAVI_BALANCE_DECIMALS)) * price,
+          decimals,
+          valueUsd: (Number(amount) / Math.pow(10, decimals)) * price,
         });
       }
 

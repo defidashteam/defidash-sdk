@@ -53,7 +53,7 @@ export class ScallopAdapter implements ILendingProtocol {
    * The original coin object remains valid with any unused portion.
    * This is important for deleverage flow where we pass flash loan coin to repay.
    */
-  readonly consumesRepaymentCoin = false;
+  readonly consumesRepaymentCoin = true;
 
   private client!: ScallopClient;
   private suiClient!: SuiClient;

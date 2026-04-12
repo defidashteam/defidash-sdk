@@ -27,8 +27,8 @@ const SUI_FULLNODE_URL =
   process.env.SUI_FULLNODE_URL || getFullnodeUrl('mainnet');
 
 const protocols: [LendingProtocol, string][] = [
-  // [LendingProtocol.Suilend, 'Suilend'],
-  // [LendingProtocol.Navi, 'Navi'],
+  [LendingProtocol.Suilend, 'Suilend'],
+  [LendingProtocol.Navi, 'Navi'],
   [LendingProtocol.Scallop, 'Scallop'],
 ];
 

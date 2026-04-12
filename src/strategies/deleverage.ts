@@ -11,12 +11,17 @@ import {
   DeleverageEstimate,
   USDC_COIN_TYPE,
 } from "../types";
-import { findBestSwapQuote } from "./common";
+import { cetusSwap, cetusPreviewSwap } from "../protocols/cetus/client";
 
 /**
- * Slippage tolerance for deleverage swaps (basis points).
+ * Buffer over `totalRepayment` when sizing the collateral → USDC swap.
+ *
+ * With direct Cetus CLMM swap, there is no aggregator settle/slippage
+ * layer — the output is just pool-level fee + price impact. A small
+ * buffer still covers price impact between estimate time and execution.
+ * Excess USDC after flash loan repay is returned to the user.
  */
-const DELEVERAGE_SLIPPAGE_BPS = 50; // 0.5%
+const DELEVERAGE_TARGET_BUFFER_BPS = 500; // 5%
 
 /**
  * Calculate deleverage estimates
@@ -24,7 +29,7 @@ const DELEVERAGE_SLIPPAGE_BPS = 50; // 0.5%
 export async function calculateDeleverageEstimate(
   params: DeleverageBuildParams,
 ): Promise<DeleverageEstimate> {
-  const { swapClient, position } = params;
+  const { suiClient, userAddress, position } = params;
 
   const borrowAmount = position.debt.amount;
   const supplyAmount = position.collateral.amount;
@@ -37,41 +42,35 @@ export async function calculateDeleverageEstimate(
   // Excess USDC after repay is transferred back to user by the protocol's repay().
   const flashLoanUsdc = (borrowAmount * 1001n) / 1000n;
   // Flash loan fee is currently 0 on-chain (verified 2026-04).
-  // calculateFee() uses a hardcoded 0.05% rate — use 0n to match actual on-chain state.
   const flashLoanFee = 0n;
   const totalRepayment = flashLoanUsdc + flashLoanFee;
 
-  // Get swap rate - use full collateral amount
+  // Get swap rate via Cetus CLMM preview (direct pool, no aggregator).
   const withdrawAmount = supplyAmount; // Withdraw ALL collateral
-  const { quote: fullQuote, amountOut: fullSwapOut } = await findBestSwapQuote(
-    swapClient,
-    withdrawAmount.toString(),
-    supplyCoinType,
-    USDC_COIN_TYPE,
-    `${position.collateral.symbol} → USDC (estimate)`,
-  );
-
-  const fullSwapIn = BigInt(fullQuote.amountIn);
+  const fullSwapOut = await cetusPreviewSwap(suiClient, {
+    coinTypeIn: supplyCoinType,
+    coinTypeOut: USDC_COIN_TYPE,
+    amountIn: withdrawAmount,
+    senderForSimulation: userAddress,
+  });
 
   if (fullSwapOut === 0n) {
     throw new Error(
-      `Swap quote returned zero output for ${position.collateral.symbol} → USDC. Cannot calculate deleverage estimate.`,
+      `Cetus preview returned zero output for ${position.collateral.symbol} → USDC. Pool may lack liquidity.`,
     );
   }
 
-  // Calculate optimal swap amount using quote rate + slippage buffer.
-  // Quote gives us the actual rate (fullSwapOut / fullSwapIn).
-  // Add slippage margin so the swap output still covers totalRepayment.
-  // targetUsdcOut = totalRepayment / (1 - slippage) ≈ totalRepayment * (10000 + bps) / 10000
-  const targetUsdcOut = (totalRepayment * (10000n + BigInt(DELEVERAGE_SLIPPAGE_BPS))) / 10000n;
-  const requiredSwapIn = (targetUsdcOut * fullSwapIn) / fullSwapOut;
+  // Calculate optimal swap amount using preview rate + small headroom.
+  const targetUsdcOut =
+    (totalRepayment * (10000n + BigInt(DELEVERAGE_TARGET_BUFFER_BPS))) / 10000n;
+  const requiredSwapIn = (targetUsdcOut * withdrawAmount) / fullSwapOut;
   const actualSwapIn =
     requiredSwapIn > withdrawAmount ? withdrawAmount : requiredSwapIn;
 
   const keepCollateral = withdrawAmount - actualSwapIn;
   const estimatedUsdcProfit =
     fullSwapOut > totalRepayment
-      ? (actualSwapIn * fullSwapOut) / fullSwapIn - totalRepayment
+      ? (actualSwapIn * fullSwapOut) / withdrawAmount - totalRepayment
       : 0n;
 
   const supplyPrice = await getTokenPrice(supplyCoinType);
@@ -113,14 +112,7 @@ export async function buildDeleverageTransaction(
   // Reset per-TX adapter state (e.g., Scallop unstaked obligation tracking)
   params.protocol.prepareForTransaction?.();
 
-  const {
-    protocol,
-    flashLoanClient,
-    swapClient,
-    suiClient,
-    userAddress,
-    position,
-  } = params;
+  const { protocol, flashLoanClient, userAddress, position } = params;
 
   const supplyCoinType = position.collateral.coinType;
   const supplyAmount = position.collateral.amount;
@@ -160,45 +152,38 @@ export async function buildDeleverageTransaction(
     userAddress,
   );
 
-  // 5. Get swap quote and swap
-  const { quote: bestQuote } = await findBestSwapQuote(
-    swapClient,
-    estimate.swapAmount.toString(),
-    supplyCoinType,
-    USDC_COIN_TYPE,
-    `${position.collateral.symbol} \u2192 USDC`,
-  );
-
-  // Split coin for swap
+  // 5. Split collateral and swap via Cetus CLMM direct (no 7k aggregator).
+  //    cetusSwap returns { coinOut, coinInRemainder } — both are already
+  //    valid Coin<T> handles we can chain into follow-up moveCalls.
   const [coinToSwap] = tx.splitCoins(withdrawnCoin, [estimate.swapAmount]);
 
-  const swappedUsdc = await swapClient.swap(
-    {
-      quote: bestQuote,
-      signer: userAddress,
-      coinIn: coinToSwap,
-      tx: tx,
-    },
-    DELEVERAGE_SLIPPAGE_BPS,
-  );
+  const { coinOut: swappedUsdc, coinInRemainder: leftoverCollateral } =
+    cetusSwap(tx, {
+      coinTypeIn: supplyCoinType,
+      coinTypeOut: USDC_COIN_TYPE,
+      coinIn: coinToSwap as any,
+      amountIn: estimate.swapAmount,
+    });
 
   // 6. Repay flash loan
-  // Sui SDK splitCoins/transferObjects require `any` casts for swap client return types
   const flashRepayCoins = tx.splitCoins(swappedUsdc as any, [
     estimate.totalRepayment,
   ]);
   flashLoanClient.repayFlashLoan(tx, flashRepayCoins, receipt, "usdc");
 
   // 7. Transfer remaining to user
-  // Some protocols consume the repayment coin entirely, others return unused portion
-  if (protocol.consumesRepaymentCoin) {
-    // Protocol consumed loanCoin in repay(), don't transfer it
-    tx.transferObjects([withdrawnCoin as any, swappedUsdc as any], userAddress);
-  } else {
-    // Protocol left remaining balance in loanCoin, transfer it
-    tx.transferObjects(
-      [withdrawnCoin as any, swappedUsdc as any, loanCoin as any],
-      userAddress,
-    );
+  //    - withdrawnCoin: unswapped portion of collateral (keepCollateral)
+  //    - leftoverCollateral: residual from cetusSwap (should be zero for
+  //      by_amount_in=true, but may be dust in rare cases)
+  //    - swappedUsdc: USDC minus flash repay
+  //    - loanCoin: only if protocol returned remaining balance
+  const residuals: any[] = [
+    withdrawnCoin as any,
+    leftoverCollateral as any,
+    swappedUsdc as any,
+  ];
+  if (!protocol.consumesRepaymentCoin) {
+    residuals.push(loanCoin as any);
   }
+  tx.transferObjects(residuals, userAddress);
 }

@@ -14,7 +14,7 @@ import {
 } from "../types";
 import { normalizeCoinType, getDecimals } from "../utils";
 import { UnsupportedAssetError } from "../utils/errors";
-import { findBestSwapQuote } from "./common";
+import { cetusSwap } from "../protocols/cetus/client";
 
 export async function buildLeverageTransaction(
   tx: Transaction,
@@ -76,25 +76,19 @@ export async function buildLeverageTransaction(
   // 2. Refresh oracles BEFORE swap to avoid Pyth hot potato conflicts.
   await protocol.refreshOracles(tx, [normalized, borrowCoinType], userAddress);
 
-  // 3. Swap borrowed stablecoin → deposit asset
-  const { quote: bestQuote } = await findBestSwapQuote(
-    swapClient,
-    flashLoanAmount.toString(),
-    borrowCoinType,
-    normalized,
-    `${flashLoanAsset.toUpperCase()} \u2192 ${normalized.split("::").pop() ?? normalized}`,
-  );
-
-  const slippageBps = params.slippageBps ?? 50; // 0.5% default
-  const swappedAsset = await swapClient.swap(
+  // 3. Swap borrowed stablecoin → deposit asset via Cetus CLMM direct
+  const { coinOut: swappedAsset, coinInRemainder: swapRemainder } = cetusSwap(
+    tx,
     {
-      quote: bestQuote,
-      signer: userAddress,
-      coinIn: loanCoin,
-      tx: tx,
+      coinTypeIn: borrowCoinType,
+      coinTypeOut: normalized,
+      coinIn: loanCoin as any,
+      amountIn: flashLoanAmount,
     },
-    slippageBps,
   );
+  // Transfer leftover input coin (should be zero for full-input swap,
+  // but Coin<T> has no drop — must be consumed)
+  tx.transferObjects([swapRemainder as any], userAddress);
 
   // 4. Prepare deposit coin (merge user's asset with swapped)
   let depositCoin: any;
@@ -150,7 +144,15 @@ export async function buildLeverageTransaction(
   // No borrow interest buffer needed: borrow → repay happens in the same PTB,
   // so no interest accrues between them.
   const flashLoanFee = await flashLoanClient.getFlashLoanFee(flashLoanAmount, flashLoanAsset);
-  const borrowAmount = flashLoanAmount + flashLoanFee;
+  const repaymentNeeded = flashLoanAmount + flashLoanFee;
+
+  // Some protocols (Scallop) deduct a borrow fee from the borrowed amount.
+  // To ensure we receive enough after the fee deduction, we over-borrow.
+  // borrowFeeRate is protocol-specific; if unknown, add a small buffer.
+  const borrowFeeBuffer = protocol.name === "scallop"
+    ? (repaymentNeeded * 5n) / 1000n  // 0.5% buffer for Scallop borrow fee
+    : 0n;
+  const borrowAmount = repaymentNeeded + borrowFeeBuffer;
 
   // 7. Borrow stablecoin to repay flash loan
   const borrowedCoin = await protocol.borrow(

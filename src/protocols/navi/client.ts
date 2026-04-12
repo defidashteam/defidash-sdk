@@ -560,12 +560,32 @@ export class NaviClient {
    *   TX0: buildPythPreflightTx → execute (PriceInfoObject 갱신)
    *   TX1: refreshOracles(skipPyth=true) → deleverage (hot potato 충돌 없음)
    */
-  async buildPythPreflightTx(tx: Transaction): Promise<void> {
+  async buildPythPreflightTx(
+    tx: Transaction,
+    coinTypes?: string[],
+  ): Promise<void> {
     const c = this.config;
-    const pythPriceFeedIds = this.priceFeeds
-      .filter((f) => !!f.pythPriceFeedId)
-      .map((f) => f.pythPriceFeedId);
 
+    // Only refresh feeds for the assets touched by this transaction.
+    // Refreshing ALL registered feeds used to trigger
+    //   "Price feed 0x... not found, please create it first"
+    // when the global feed list contained assets whose pythPriceInfoObject
+    // no longer existed on-chain (e.g., legacy wUSDT).
+    let selectedFeeds = this.priceFeeds.filter((f) => !!f.pythPriceFeedId);
+    if (coinTypes && coinTypes.length > 0) {
+      const feeds: NaviOraclePriceFeed[] = [];
+      const seen = new Set<string>();
+      for (const ct of coinTypes) {
+        const f = this.getPriceFeed(ct);
+        if (f && f.pythPriceFeedId && !seen.has(f.pythPriceFeedId)) {
+          feeds.push(f);
+          seen.add(f.pythPriceFeedId);
+        }
+      }
+      selectedFeeds = feeds;
+    }
+
+    const pythPriceFeedIds = selectedFeeds.map((f) => f.pythPriceFeedId);
     if (pythPriceFeedIds.length === 0) return;
 
     const pythConnection = new SuiPriceServiceConnection(
